@@ -69,3 +69,34 @@ class Recovery(unittest.TestCase):
     def test_caption(self):
         self.h._caption = b"example"
         self.assertIn("http://tv/captions.srt",self.h.didl("http://tv/live.ts","test",100))
+
+    def test_dash(self):
+        manifest = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT1H39M37.958S">
+        <Period><AdaptationSet contentType="video" codecs="vp09.00">
+        <Representation height="360"/><Representation height="1080"/>
+        </AdaptationSet><AdaptationSet mimeType="audio/webm" codecs="opus">
+        <Representation/></AdaptationSet></Period></MPD>"""
+        h = self.h
+        self.assertAlmostEqual(h._dash_duration(manifest),5977.958)
+        self.assertEqual(h._dash_duration(manifest.replace("<Period>",'<Period><ContentProtection/>')),0)
+        self.assertEqual(h._dash_duration(manifest.replace("<MPD ", '<MPD type="dynamic" ')),0)
+        tracks = h._dash_tracks(manifest,"best")
+        self.assertEqual(tracks,(1,0,True,True))
+        cmd = h._ffmpeg_hls_cmd("ffmpeg","https://example.test/a.mpd",start_at=45,
+                                dash=True,tracks=tracks,encoder="h264_qsv")
+        for value in ("h264_qsv","aac","0:v:1","-ss","-output_ts_offset"):
+            self.assertIn(value,cmd)
+        self.assertNotIn("-seg_max_retry", cmd)
+
+    def test_dash_buffer_replays_initial_packets(self):
+        import io
+        import sys
+        h = self.h
+        buf = h._DashBuffer([sys.executable,"-c","import sys;sys.stdout.buffer.write(b'x'*500000)"])
+        self.addCleanup(buf.close)
+        self.assertTrue(buf.prime())
+        for stream in (1,2):
+            h._PUSH["stream"] = stream
+            output = io.BytesIO()
+            buf.send(output,stream)
+            self.assertEqual(output.getvalue(),b'x'*500000)

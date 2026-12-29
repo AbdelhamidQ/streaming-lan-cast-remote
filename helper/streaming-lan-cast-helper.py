@@ -71,7 +71,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 
-HELPER_VERSION = "0.5.17.1"  # paired Remote helper and extension release
+HELPER_VERSION = "0.5.17.2"  # paired Remote helper and extension release
 DEFAULT_URL = ""           # the extension passes the stream URL per cast
 DEFAULT_TV = ""            # the extension passes the chosen renderer's IP per cast
 DMR_PORT = 9197
@@ -140,6 +140,8 @@ def _streamlink_cmd(*args):
     streamlink CLI (handled at the top of main())."""
     if FROZEN:
         return [sys.executable, "--__sl", *args]
+    if IS_WIN:
+        return [sys.executable, os.path.abspath(__file__), "--__sl", *args]
     return [sys.executable, "-m", "streamlink", *args]
 
 
@@ -852,12 +854,163 @@ def _parse_time_seek(hdr):
         return None
 
 
-def _ffmpeg_hls_cmd(ff, url, hdrs=(), start_at=-1.0):
-    """Build an ffmpeg command that reads an HLS playlist (including disguised extensions
-    like .jpg/.png and fMP4 segments) and remuxes directly to MPEG-TS on stdout."""
-    cmd = [ff, "-v", "error", "-nostdin", "-f", "hls",
-           "-allowed_extensions", "ALL", "-extension_picky", "0",
-           "-seg_max_retry", "3", "-rw_timeout", "12000000"]
+def _dash_duration(text):
+    """Only finite, unprotected MPEG-DASH presentations have a seekable timeline."""
+    import xml.etree.ElementTree as ET
+    if not text or "<!DOCTYPE" in text:
+        return 0
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return 0
+    if (root.tag.split("}")[-1] != "MPD" or root.get("type","static") != "static"
+            or any(e.tag.split("}")[-1] == "ContentProtection" for e in root.iter())):
+        return 0
+    value = root.get("mediaPresentationDuration", "")
+    periods = root.findall("{*}Period")
+    if not value and len(periods) == 1:
+        value = periods[0].get("duration", "")
+    match = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?", value)
+    if not match:
+        return 0
+    return sum(float(n or 0)*scale for n,scale in zip(match.groups(), (3600,60,1)))
+
+
+def _dash_tracks(text, quality):
+    import xml.etree.ElementTree as ET
+    videos, audio = [], []
+    for group in ET.fromstring(text).findall(".//{*}AdaptationSet"):
+        for rep in group.findall("{*}Representation"):
+            data = {**group.attrib, **rep.attrib}
+            kind = data.get("contentType") or data.get("mimeType", "").split("/")[0]
+            codec = data.get("codecs", "").lower()
+            if kind in ("video","audio"):
+                family = codec.split(".")[0]
+                if family in ("av01","vp09","vp9","hev1","hvc1","avc1","mp4a","opus","ac-3","ec-3"):
+                    event("track-" + family)
+            if kind == "video":
+                height = int(data["height"]) if re.fullmatch(r"[0-9]{1,5}", data.get("height","")) else 0
+                videos.append((height, codec.startswith(("avc", "h264"))))
+            elif kind == "audio":
+                audio.append(codec.startswith("mp4a"))
+    limit = int(quality[:-1]) if re.fullmatch(r"[0-9]{2,4}p",quality) else 1080
+    vi = max(range(len(videos)), default=0, key=lambda i: (
+        videos[i][1], videos[i][0] <= limit,
+        videos[i][0] if videos[i][0] <= limit else -videos[i][0]))
+    ai = audio.index(True) if True in audio else 0
+    event("dash-tracks", videos=len(videos), audio=len(audio), height=videos[vi][0] if videos else 0,
+          avc=bool(videos and videos[vi][1]), aac=bool(audio and audio[ai]))
+    return vi, ai, bool(videos and not videos[vi][1]), bool(audio and not audio[ai])
+
+
+def _dash_encoder(ff):
+    # Test the actual driver, not just whether the binary lists a QSV encoder.
+    for encoder in (["h264_qsv"] if IS_WIN else []) + ["libx264", "libopenh264"]:
+        try:
+            test = subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "color=s=320x240",
+                                   "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                                  creationflags=NO_WINDOW)
+            if test.returncode == 0:
+                return encoder
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
+class _DashBuffer:
+    """Start fetching before SetURI. Samsung probes the start and opens it again.
+    Both requests can read the same initial packets, without a second source fetch."""
+    def __init__(self, cmd):
+        self.cv = threading.Condition()
+        self.blocks = {}
+        self.end = 0
+        self.consumed = 0
+        self.closed = False
+        self.finished = False
+        self.errors = tempfile.TemporaryFile()
+        try:
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=self.errors, creationflags=NO_WINDOW)
+        except OSError:
+            self.errors.close()
+            raise
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            while True:
+                with self.cv:
+                    self.cv.wait_for(lambda: self.closed or self.end-self.consumed < 512)
+                    if self.closed:
+                        return
+                chunk = self.proc.stdout.read(188*350)
+                if not chunk:
+                    break
+                with self.cv:
+                    self.blocks[self.end] = chunk
+                    self.end += 1
+                    self.cv.notify_all()
+            code = self.proc.wait()
+            if not self.closed:
+                self.errors.seek(0)
+                errors = self.errors.read(8192)
+                status = re.findall(rb"HTTP (?:error )?([45]\d\d)", errors)
+                event("dash-eof", code=code, blocks=self.end, http=int(status[-1]) if status else 0)
+                if code:
+                    _PUSH["failed"] = True
+        finally:
+            self.errors.close()
+            self.proc.stdout.close()
+            with self.cv:
+                self.finished = True
+                self.cv.notify_all()
+
+    def prime(self):
+        with self.cv:
+            self.cv.wait_for(lambda: self.end >= 5 or self.finished, timeout=12)
+            event("dash-ready", blocks=self.end)
+            return self.end > 0
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.cv.notify_all()
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+
+    def send(self, writer, stream_id):
+        index = 0
+        sent = 0
+        try:
+            while True:
+                with self.cv:
+                    self.cv.wait_for(lambda: self.closed or self.finished or index < self.end)
+                    if self.closed or _PUSH["stream"] != stream_id or index not in self.blocks:
+                        break
+                    chunk = self.blocks[index]
+                writer.write(chunk)
+                index += 1
+                sent += len(chunk)
+                with self.cv:
+                    self.consumed = max(self.consumed, index)
+                    self.blocks.pop(index-129, None)
+                    self.cv.notify_all()
+                    if _PUSH["stream"] == stream_id:
+                        _PUSH.update(sent=sent, queued=max(0,self.end-index)*65800, last=time.monotonic())
+        except OSError as exc:
+            event("receiver-closed", errno=exc.errno, sent=sent)
+            if _PUSH["stream"] == stream_id:
+                _PUSH["closed"] = time.monotonic()
+
+
+def _ffmpeg_hls_cmd(ff, url, hdrs=(), start_at=-1.0, *, dash=False, tracks=(0,0), encoder=None):
+    """Remux finite HLS or DASH to TS, preserving the TV's time origin."""
+    cmd = [ff, "-v", "error", "-nostdin", "-rw_timeout", "12000000",
+           "-protocol_whitelist", "http,https,tcp,tls,crypto", "-f", "dash" if dash else "hls"]
+    if not dash:
+        cmd += ["-allowed_extensions", "ALL", "-extension_picky", "0", "-seg_max_retry", "3"]
     ua = ""
     hdr_lines = []
     for k, v in _parse_hdr_pairs(hdrs).items():
@@ -871,10 +1024,19 @@ def _ffmpeg_hls_cmd(ff, url, hdrs=(), start_at=-1.0):
         cmd += ["-headers", "\r\n".join(hdr_lines) + "\r\n"]
     if start_at and start_at > 0.5:
         cmd += ["-ss", f"{start_at:.3f}"]
-    cmd += ["-i", url, "-map", "0:v:0", "-map", "0:a:0?",
+    cmd += ["-i", url, "-map", f"0:v:{tracks[0]}", "-map", f"0:a:{tracks[1]}?",
             "-c", "copy", "-f", "mpegts",
             "-muxdelay", "0", "-muxpreload", "0",
             "-flush_packets", "1"]
+    if dash and len(tracks) > 2:
+        if tracks[2] and encoder:
+            pixel = "nv12" if encoder == "h264_qsv" else "yuv420p"
+            cmd += ["-vf", f"scale=w=min(1920\\,iw):h=-2,format={pixel}",
+                    "-c:v", encoder, "-b:v", "5500k", "-g", "48"]
+            if encoder != "libopenh264":
+                cmd += ["-preset", "veryfast"]
+        if tracks[3]:
+            cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "160k"]
     if start_at and start_at > 0.5:
         cmd += ["-output_ts_offset", f"{start_at:.3f}"]
     cmd += ["pipe:1"]
@@ -1142,16 +1304,23 @@ def soap(control_url, action, inner, retries=3):
         "</s:Body></s:Envelope>"
     ).encode("utf-8")
     last = None
+    polling = action in ("GetTransportInfo", "GetPositionInfo")
+    if polling:
+        retries = 1
     for _ in range(retries):
         try:
             req = urllib.request.Request(control_url, data=body, method="POST")
             req.add_header("Content-Type", 'text/xml; charset="utf-8"')
             req.add_header("SOAPAction", f'"{AVT}#{action}"')
-            with urllib.request.urlopen(req, timeout=10) as r:
+            with urllib.request.urlopen(req, timeout=2.5 if polling else 10) as r:
                 return r.read().decode("utf-8", "replace")
         except Exception as e:
             last = e
-            time.sleep(0.7)
+            if polling:
+                event("tv-state-timeout" if action == "GetTransportInfo" else "tv-position-timeout",
+                      http=getattr(e, "code", 0))
+            elif _ + 1 < retries:
+                time.sleep(0.7)
     raise last
 
 
@@ -1412,6 +1581,22 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
             _PUSH.update(stream=stream_id, last=time.monotonic(), failed=False, closed=0,
                          sent=0, media=0.0, queued=0, since=time.monotonic())
             event("stream-open", seek=seek_sec, duration=duration)
+            if getattr(self.server, "dash_buffer", None):
+                with self.server.dash_lock:
+                    buf = self.server.dash_buffer
+                    prepared = self.server.prepared
+                    if prepared and abs(prepared[0]-seek_sec) < 1:
+                        buf.close()
+                        self.server.dash_buffer = buf = prepared[1]
+                        self.server.dash_seek = seek_sec
+                        self.server.prepared = None
+                    elif (self.server.dash_seek != seek_sec or buf.consumed > 128
+                          or (buf.finished and not buf.end)):
+                        buf.close()
+                        buf = self.server.dash_buffer = _DashBuffer(direct_cmd_fn(seek_sec))
+                        self.server.dash_seek = seek_sec
+                buf.send(self.wfile, stream_id)
+                return
             # DLNA-faithful robustness, in two parts:
             #  (1) ONE HTTP response kept open indefinitely; a READER thread RESPAWNS streamlink
             #      across its restarts instead of ending the response when the source hiccups.
@@ -2902,10 +3087,10 @@ def _refresh_ytdlp():
         open(YTDLP_STAMP, "w").close()   # stamped before the attempt, so a failure waits its turn too
         def _ver():
             return subprocess.run(_ytdlp_cmd() + ["--version"], capture_output=True, text=True,
-                                  timeout=30).stdout.strip()
+                                  timeout=30, creationflags=NO_WINDOW).stdout.strip()
         was = _ver()
         subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "yt-dlp"],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, creationflags=NO_WINDOW)
         now = _ver()
         log(f"yt-dlp {was} is current" if was == now else f"yt-dlp {was} -> {now}")
     except Exception as e:
@@ -2928,7 +3113,7 @@ def serve_control(port):
         log(f"ABORT: token file is not owner-only ({_tok_detail}); fix its permissions "
             f"(chmod 600 {TOKEN_FILE}) and restart.")
         raise SystemExit(1)
-    log(f"auth token loaded: {TOKEN[:4]}... (len {len(TOKEN)})")   # never log the full secret
+    log("pairing token loaded")   # never log the full secret
 
     state = _empty_cast_state()  # current cast (for /status + relaunch)
     grace = {"until": 0.0}  # during a quality re-cast the proxy briefly looks dead; don't drop state then
@@ -3394,7 +3579,7 @@ def serve_control(port):
                     _safe_unlink(PROXY_CTL_FILE)         # and any stale seek/rewind command
                     _safe_unlink(PROXY_ENDED_FILE)       # and any stale episode-ended flag
                     _no_auto = (q.get("noautoseek", [""])[0]).strip() == "1"
-                    if kind == "dlna" and src_vod and _start_at < 1 and not _no_auto:
+                    if kind == "dlna" and (src_vod or ".mpd" in media.lower()) and _start_at < 1 and not _no_auto:
                         _auto_seek["until"] = time.time() + 15.0
                         _auto_seek["done"] = False
                     else:
@@ -3763,6 +3948,9 @@ def serve_control(port):
                 self._json({"ok": False, "error": "no control url"})
                 return
             st = transport_state(ctrl)
+            if st.startswith("err:") or st == "?":
+                self._json({"ok": False, "error": "Waiting for TV"})
+                return
             pinfo = _tv_position_info(ctrl)
             vinfo = _tv_volume_info(ctrl)
             self._json({
@@ -6946,6 +7134,18 @@ def run_proxy(args):
         direct_cmd_fn = lambda seek_s=0.0: _ffmpeg_hls_cmd(_ff, args.media_url, hdrs, seek_s)
         if src_vod:
             vod_dur = float(_hls_duration(args.media_url, _parse_hdr_pairs(hdrs)) or 0.0)
+    elif _ff and target.startswith("dash://") and args.media_url:
+        manifest = _fetch_playlist(args.media_url, _parse_hdr_pairs(hdrs))
+        vod_dur = _dash_duration(manifest)
+        if vod_dur:
+            src_vod = True
+            src_kind = "dash"
+            tracks = _dash_tracks(manifest, args.quality)
+            encoder = _dash_encoder(_ff) if tracks[2] else None
+            event("dash-encoder", hardware=encoder == "h264_qsv", transcode=bool(encoder))
+            direct_cmd_fn = lambda seek_s=0.0: _ffmpeg_hls_cmd(
+                _ff, args.media_url, hdrs, seek_s, dash=True, tracks=tracks, encoder=encoder)
+            event("dash-vod", duration=vod_dur)
     # YouTube's live segments carry no PCR clock, and a television's demuxer may not play such a
     # stream for long; rewritten through ffmpeg on the way, the stream gets a clock and regular
     # tables with the same codecs.
@@ -6954,15 +7154,26 @@ def run_proxy(args):
                                                               remux=_remux or "", direct_cmd_fn=direct_cmd_fn,
                                                               is_vod=src_vod, duration=vod_dur))
     httpd.caption_base = local_url
+    httpd.dash_buffer = None
+    if src_kind == "dash" and direct_cmd_fn:
+        httpd.dash_lock = threading.Lock()
+        httpd.prepared = None
+        httpd.dash_seek = 0
+        httpd.dash_buffer = _DashBuffer(direct_cmd_fn())
+        if not httpd.dash_buffer.prime():
+            httpd.dash_buffer.close()
+            event("dash-start-failed")
+            httpd.server_close()
+            return
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log(f"live HTTP server at {local_url} (live-edge={args.live_edge}, quality={args.quality}"
-        + (f", ffmpeg HLS->mpegts VOD dur={vod_dur:.0f}s" if (direct_cmd_fn and vod_dur > 0)
+        + (f", ffmpeg {src_kind}->mpegts VOD dur={vod_dur:.0f}s" if (direct_cmd_fn and vod_dur > 0)
            else (", ffmpeg HLS->mpegts" if direct_cmd_fn else (", remuxed with a clock" if _remux else ""))) + ")")
     _safe_unlink(PROXY_CTL_FILE)
     if direct_cmd_fn and vod_dur > 0:
         try:
             with open(PROXY_SEEK_FILE, "w", encoding="utf-8") as _sf:
-                _sf.write("vod")
+                _sf.write("dash" if src_kind == "dash" else "vod")
         except OSError:
             pass
     set_and_play(control_url, local_url, args.title or f"LIVE: {args.url}", duration=vod_dur)
@@ -7032,16 +7243,18 @@ def run_proxy(args):
                 starved = (_PUSH.get("closed", 0) - _PUSH.get("last", 0) > 4
                            and _PUSH["queued"] < 1024 * 1024)
                 fault = loss or starved or _PUSH.get("failed")
+                if not stopped and gone < 12:
+                    # Do not terminate an active stream just because control polling failed.
+                    continue
                 if (not played or retries >= DLNA_MAX_RETRIES or not _load(PREFS).get("auto", True)
                         or last_active == "PAUSED_PLAYBACK" or not fault):
                     event("session-ended", pos=last_pos, retries=retries, fault=bool(fault), starved=starved, loss=loss)
                     break
                 if not stopped:
-                    # Wait for the TV to return. Never replace a different app or track.
-                    if gone >= 12:
-                        event("unreachable-timeout")
-                        break
-                    continue
+                    if time.monotonic() - _PUSH.get("last", 0) < 10:
+                        continue
+                    event("unreachable-timeout")
+                    break
                 if not _same_track(control_url, local_url):
                     event("unconfirmed-track")
                     break
@@ -7062,6 +7275,17 @@ def run_proxy(args):
                 _s = int(round(pending_seek))
                 _hms = f"{_s // 3600}:{(_s % 3600) // 60:02d}:{_s % 60:02d}"
                 pending_seek = None
+                if getattr(httpd, "dash_buffer", None):
+                    # Keep the current picture moving until the destination is ready.
+                    warm = _DashBuffer(direct_cmd_fn(_s))
+                    if not warm.prime() or not _same_track(control_url, local_url):
+                        warm.close()
+                        event("seek-not-ready", pos=_s)
+                        continue
+                    with httpd.dash_lock:
+                        if httpd.prepared:
+                            httpd.prepared[1].close()
+                        httpd.prepared = (_s, warm)
                 try:
                     soap(control_url, "Seek",
                          f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{_hms}</Target>")
@@ -7074,6 +7298,10 @@ def run_proxy(args):
             soap(control_url, "Stop", "<InstanceID>0</InstanceID>")
         except Exception:
             pass
+    if getattr(httpd, "dash_buffer", None):
+        httpd.dash_buffer.close()
+        if httpd.prepared:
+            httpd.prepared[1].close()
     httpd.shutdown()
     _safe_unlink(PROXY_SEEK_FILE)
     _safe_unlink(PROXY_CTL_FILE)
@@ -7087,7 +7315,15 @@ def run_proxy(args):
 
 def main():
     # frozen build acting as streamlink: `<exe> --__sl <streamlink args...>` -> run the bundled CLI
-    if FROZEN and len(sys.argv) > 1 and sys.argv[1] == "--__sl":
+    if (IS_WIN or FROZEN) and len(sys.argv) > 1 and sys.argv[1] == "--__sl":
+        if IS_WIN:
+            # Only in the isolated CLI child. Streamlink starts its own console FFmpeg
+            # when joining separate audio and video tracks.
+            class QuietProcess(subprocess.Popen):
+                def __init__(self, *args, **kwargs):
+                    kwargs["creationflags"] = kwargs.get("creationflags", 0) | NO_WINDOW
+                    super().__init__(*args, **kwargs)
+            subprocess.Popen = QuietProcess
         sys.argv = ["streamlink"] + sys.argv[2:]
         from streamlink_cli.main import main as _sl_main
         sys.exit(_sl_main())

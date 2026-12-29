@@ -189,7 +189,7 @@ async function init() {
 
 function checkHelperVersion(ping) {
   $("helperOld").hidden = true;
-  if (ping.version !== browser.runtime.getManifest().version) {
+  if (!/^0\.5\.17\.[12]$/.test(ping.version)) {
     notify("Remote and helper versions differ. Install the matching Remote helper.", "err");
   }
   setupRecovery().catch(() => notify("Recovery controls unavailable", "err"));
@@ -206,7 +206,7 @@ function startStatusPoll() {
     // flag never disturbs the picker.
     if (s.perror && inCasting && Date.now() >= suppressUntil) {
       suppressUntil = Date.now() + RECAST_SUPPRESS_MS;
-      try { await call("/stop"); } catch {}
+      try { await call("/stop"); } catch { notify("Could not stop playback. Check the helper.", "err"); return; }
       try { await browser.storage.session.remove("castQuals"); } catch {}
       notify(t("errStreamExpired"), "err");
       return showPicker();
@@ -216,6 +216,7 @@ function startStatusPoll() {
     // moment of itself, which is every finished video and every live stream being replayed: there is
     // no edge to return to there, so that control stays out of it.
     const dv = !!(s.casting && s.dvr);
+    bufferedDash = s.seekable === "dash";
     const sk = !!(s.casting && s.seekable && !s.dvr);
     // A window built over a recording reports both: the recording it came from and the window it
     // is now, and the window is what the controls move through.
@@ -1013,6 +1014,7 @@ async function castCurrentTab() {
     const caption = supplied || dev.kind === "cast" ? "" : await selectedCaption(tb.id);
     const customStartInput = $("customStartTime");
     const customStartSec = customStartInput ? parseTimestampInput(customStartInput.value) : -1;
+    if (customStartInput.value.trim() && customStartSec < 0) throw new Error("Enter a time like 12:45.");
     if (customStartSec >= 0) { castFrom = customStartSec; }
     else if (!supplied && media && dev.kind !== "cast" && castFrom < 0) {
       const current = await readPageMedia(tb.id);
@@ -1057,7 +1059,8 @@ async function castCurrentTab() {
 }
 
 async function stopCast() {
-  try { await call("/stop"); } catch {}
+  clearTimeout(jumpTimer); jumpTarget = null;
+  try { await call("/stop"); } catch { notify("Could not stop playback. Check the helper.", "err"); return; }
   try { await browser.storage.session.remove("castQuals"); } catch {}   // the cached quality list is stale now
   await showPicker();
 }
@@ -1161,16 +1164,33 @@ function parseTimestampInput(raw) {
   return -1;
 }
 
+let bufferedDash = false;
 async function tvCtrl(params) {
+  if (params.action === "seek" && bufferedDash) {
+    const r = await call("/rewind?seek=1&t="+encodeURIComponent(params.t));
+    if (!r.ok) throw new Error("Seek unavailable");
+    jumpTarget = Number(params.t);
+    jumpUntil = Date.now()+12000;
+    $("tvStateLbl").textContent = "Buffering…";
+    return {ok:true, pos:jumpTarget};
+  }
   const qs = new URLSearchParams(params).toString();
-  return call(`/tv/control?${qs}`);
+  const result = await call("/tv/control", {method:"POST",body:qs,timeoutMs:8000});
+  if (!result.ok) throw new Error(result.error || "TV rejected command");
+  return result;
 }
 
+let pollingTv = false;
+let jumpTimer = null, jumpTarget = null, jumpUntil = 0;
 async function pollTvInfo() {
-  if ($("castingView").hidden) return;
+  if ($("castingView").hidden || pollingTv) return;
+  pollingTv = true;
+  try { await readTvInfo(); } finally { pollingTv = false; }
+}
+async function readTvInfo() {
   try {
     const [info, rstate] = await Promise.all([
-      call("/tv/info").catch(() => null),
+      call("/tv/info",{timeoutMs:6000}).catch(() => null),
       browser.runtime.sendMessage({ cmd: "getRemoteState" }).catch(() => null),
     ]);
     if (rstate) {
@@ -1185,15 +1205,25 @@ async function pollTvInfo() {
       $("epPrevBtn").disabled = !!rstate.switching;
       $("epNextBtn").disabled = !!rstate.switching;
     }
-    if (!info || !info.ok) return;
+    if (!info || !info.ok) {
+      $("tvStateLbl").textContent = "Waiting for TV…";
+      return;
+    }
     tvDurSec = Number(info.dur) || 0;
     tvPosSec = Number(info.pos) || 0;
     const scrub = $("tvScrub");
+    const unavailable = tvDurSec <= 0;
+    for (const el of document.querySelectorAll("[data-skip],#tvJumpBtn,#tvTabSyncBtn,#tvJumpInput"))
+      el.disabled = unavailable;
+    $("transportHint").hidden = !unavailable;
+    $("transportHint").textContent = info.state === "PLAYING"
+      ? "No timeline available for this stream. Seeking is off." : "Waiting for the TV to report a timeline…";
+    if (jumpTarget !== null && (Date.now() >= jumpUntil || Math.abs(tvPosSec-jumpTarget)<3)) jumpTarget = null;
     if (tvDurSec > 0) {
       scrub.disabled = false;
       scrub.max = String(Math.floor(tvDurSec));
       $("tvDurLbl").textContent = fmtClock(tvDurSec);
-      if (!tvScrubDragging) {
+      if (!tvScrubDragging && jumpTarget === null) {
         scrub.value = String(Math.min(Math.floor(tvPosSec), Math.floor(tvDurSec)));
         $("tvPosLbl").textContent = fmtClock(tvPosSec);
       }
@@ -1207,6 +1237,7 @@ async function pollTvInfo() {
     const isPaused = st === "PAUSED_PLAYBACK";
     const isTrans = st === "TRANSITIONING";
     $("tvStateLbl").textContent = isPaused ? "Paused" : (isTrans ? "Loading..." : (st === "PLAYING" ? "Playing" : st || "TV"));
+    if (jumpTarget !== null) $("tvStateLbl").textContent = "Seeking…";
     $("tvPlayPause").textContent = isPaused ? "▶ Play" : "⏸ Pause";
 
     if (typeof info.volume === "number" && info.volume >= 0) {
@@ -1244,18 +1275,22 @@ $("tvPlayPause").addEventListener("click", async () => {
   } catch { notify("Could not reach TV", "err"); }
 });
 
-document.querySelectorAll("[data-skip]").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const delta = Number(btn.dataset.skip) || 0;
-    try {
-      const r = await tvCtrl({ action: "skip", delta: String(delta) });
-      if (r && r.ok && typeof r.pos === "number") {
-        $("tvPosLbl").textContent = fmtClock(r.pos);
-        if (!tvScrubDragging && tvDurSec > 0) $("tvScrub").value = String(Math.floor(r.pos));
-      }
-    } catch { notify("Seek failed", "err"); }
-  });
-});
+// Combine a burst of taps into one TV request and keep its destination visible.
+function queueJump(delta) {
+  if (tvDurSec <= 0) return;
+  clearTimeout(jumpTimer);
+  jumpTarget = Math.round(Math.max(0, Math.min(tvDurSec-2, (jumpTarget ?? tvPosSec)+delta)));
+  jumpUntil = Date.now()+3200;
+  $("tvPosLbl").textContent = fmtClock(jumpTarget);
+  $("tvScrub").value = String(jumpTarget);
+  $("tvStateLbl").textContent = "Seeking…";
+  jumpTimer = setTimeout(async () => {
+    try { await tvCtrl({action:"seek",t:jumpTarget}); }
+    catch { jumpTarget = null; notify("The TV could not seek in this stream.", "err"); }
+  }, 300);
+}
+document.querySelectorAll("[data-skip]").forEach(btn =>
+  btn.addEventListener("click", () => queueJump(Number(btn.dataset.skip))));
 
 $("tvScrub").addEventListener("input", () => {
   tvScrubDragging = true;
@@ -1354,10 +1389,10 @@ $("autoNextToggle").addEventListener("change", () => {
 document.addEventListener("keydown", (e) => {
   if ($("castingView").hidden) return;
   const tag = (e.target && e.target.tagName || "").toUpperCase();
-  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  if (["INPUT","TEXTAREA","SELECT","BUTTON","SUMMARY"].includes(tag)) return;
   if (e.code === "Space") { e.preventDefault(); $("tvPlayPause").click(); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); tvCtrl({ action: "skip", delta: "10" }).catch(() => {}); }
-  else if (e.key === "ArrowLeft") { e.preventDefault(); tvCtrl({ action: "skip", delta: "-10" }).catch(() => {}); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); queueJump(10); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); queueJump(-10); }
   else if (e.key === "m" || e.key === "M") { e.preventDefault(); $("tvMuteBtn").click(); }
 });
 

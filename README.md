@@ -7,11 +7,15 @@ A modified, self-contained edition of [Streaming LAN Cast](https://github.com/fa
 
 ---
 
-## Playback recovery · Remote 0.5.17.1
+## Playback and recovery · Remote 0.5.17.2
+
+Static, unprotected DASH movies with a known duration now use the DLNA movie timeline. The helper prefers H.264 and AAC, and converts incompatible tracks such as VP9 and Opus when a supported encoder is available. Intel Quick Sync is preferred on Windows. Software fallback needs libx264 or libopenh264 and can increase CPU and battery use. The helper uses a bounded playback buffer and shares the opening packets between the Samsung probe and playback requests. A jump can take several seconds to prepare.
+
+Repeated skip taps are combined into one seek. When a player offers no timeline the remote disables time controls. The extension supports generic HTML video players and accessible embedded frames. Sites that hide video data, live sources and DRM-protected content have different limitations.
 
 Use the matching unpacked extension and helper. Reload the extension after updating its files. The Remote build checks the local pair instead of advertising the stock installer.
 
-- For DLNA HLS movies with a known duration the helper records the last valid TV time about every two seconds, even with the popup closed. Open the same page, select your TV and use **Reconnect & resume** to start three seconds earlier. The page URL must match exactly. Multiple videos on one URL share a checkpoint.
+- For DLNA HLS and DASH movies with a known duration the helper records the last valid TV time about every two seconds, even with the popup closed. Open the same page, select your TV and use **Reconnect & resume** to start three seconds earlier. The page URL must match exactly. Multiple videos on one URL share a checkpoint.
 - **Playback & diagnostics** includes auto reconnect (on by default), history clearing and a local event export. Recovery requires evidence of a source failure, starvation or lost TV contact, and the TV must still identify the same stream. The helper tries up to three times per cast. Stop cancels the cast. Expired URLs can require refreshing the page and playing briefly to detect a fresh source.
 - Browser sync is opt-in. **Paused standby** follows the TV with a paused video. **Two-way** plays both, including audio, and sends detected browser seeks and playback changes to the TV. It can drift or buffer. The original tab must contain a single matching HTML video, including accessible frames. Players with inaccessible internals or several matching videos are skipped.
 - Before casting, **Captions** offers loaded HTML text tracks and UTF-8 SRT or WebVTT upload with a timing offset. The helper advertises a Samsung SRT sidecar to the receiver. TV firmware determines whether it appears. Captions are per cast. Large files can exceed the 256 KiB encoded request limit.

@@ -153,6 +153,30 @@
   .qm-back { display:flex; align-items:center; gap:6px; padding:6px 8px; color:var(--muted); font-size:11px;
              cursor:pointer; border-bottom:1px solid var(--border); margin-bottom:3px; }
   .qm-sep { height:1px; background:var(--border); margin:4px 6px; }
+  body { width:352px; padding:14px; }
+  .casting-box { text-align:left; padding:0 2px; }
+  .casting-box .name { font-size:14px; }
+  .casting-box .what { font-size:12px; margin-top:2px; }
+  .remote-card { padding:12px; border-radius:14px; }
+  .scrub-times { font-size:12px; color:var(--fg); font-weight:600; }
+  #tvStateLbl { color:var(--muted); font-weight:500; }
+  #tvScrub { height:20px; }
+  #tvPlayPause, #castBtn { min-height:38px; font-size:13px; }
+  .skip-row button { min-height:32px; font-size:12px; }
+  .skip-row button.intro { background:var(--ghost); color:var(--fg); }
+  button:not(:disabled):active { transform:scale(.97); }
+  button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #resumeSaved { width:100%; margin-top:8px; padding:10px; }
+  #stopBtn { background:transparent; color:var(--fg); border:1px solid var(--border); }
+  #stopBtn:hover { color:white; background:var(--danger); }
+  summary { cursor:pointer; padding:6px 0; font-size:12px; font-weight:600; }
+  details { border-top:1px solid var(--border); padding-top:4px; }
+  details small, #recoveryStatus, #transportHint { color:var(--muted); font-size:12px; }
+  details small { display:block; margin-top:6px; }
+  select, #offset { border:1px solid var(--border); border-radius:6px; color:var(--fg); background:var(--bg); padding:4px; }
+  #offset { height:auto; }
+  #transportHint { margin-top:6px; }
+  #notice { position:sticky; top:0; z-index:3; }
 </style>
 </head>
 <body>
@@ -203,7 +227,7 @@
     <div id="qualityMenu" class="qmenu" hidden></div>
     <div class="qrow">
       <span class="muted">Start at</span>
-      <input id="customStartTime" type="text" spellcheck="false" autocomplete="off" placeholder="Auto (tab time) or 12:45">
+      <input aria-label="Start at" id="customStartTime" type="text" spellcheck="false" autocomplete="off" placeholder="Auto (tab time) or 12:45">
     </div>
     <button id="manualToggle" class="linkbtn" data-i18n="manualToggle">Cast a stream address</button>
     <div id="manualRow" class="qrow" hidden>
@@ -240,7 +264,7 @@
   <!-- view: casting + Full TV Remote -->
   <div id="castingView" hidden>
     <div class="casting-box">
-      <div class="to">📺 <span data-i18n="castingTo">Casting to</span></div>
+      <div class="to"><span data-i18n="castingTo">Casting to</span></div>
       <div class="name" id="castingName"></div>
       <div class="what" id="castingTitle"></div>
     </div>
@@ -248,11 +272,12 @@
     <div id="tvRemoteCard" class="remote-card">
       <div class="scrub-times">
         <span id="tvPosLbl">00:00</span>
-        <span id="tvStateLbl">Playing</span>
+        <span id="tvStateLbl" role="status">Connecting…</span>
         <span id="tvDurLbl">--:--</span>
       </div>
-      <input id="tvScrub" class="scrub-slider" type="range" min="0" max="100" value="0" step="1">
+      <input aria-label="Playback position" id="tvScrub" class="scrub-slider" type="range" min="0" max="100" value="0" step="1">
 
+      <div id="transportHint" hidden></div>
       <div class="transport-row">
         <button type="button" id="epPrevBtn" class="ghost" title="Previous Episode">⏮ Prev Ep</button>
         <button type="button" id="tvPlayPause">⏸ Pause</button>
@@ -268,14 +293,14 @@
       </div>
 
       <div class="jump-row">
-        <input id="tvJumpInput" type="text" spellcheck="false" autocomplete="off" placeholder="12:45">
+        <input aria-label="Jump to time" id="tvJumpInput" type="text" spellcheck="false" autocomplete="off" placeholder="12:45">
         <button type="button" id="tvJumpBtn" class="ghost">Go</button>
         <button type="button" id="tvTabSyncBtn" class="ghost" title="Jump TV to laptop player time">↻ Tab</button>
       </div>
 
       <div class="vol-row">
         <button type="button" id="tvMuteBtn" class="ghost" title="Mute / Unmute">🔊</button>
-        <input id="tvVolSlider" class="vol-slider" type="range" min="0" max="100" value="20" step="1">
+        <input aria-label="TV volume" id="tvVolSlider" class="vol-slider" type="range" min="0" max="100" value="20" step="1">
         <span id="tvVolVal" class="vol-val">--</span>
       </div>
       <div id="epStatus" class="ep-status" hidden></div>
