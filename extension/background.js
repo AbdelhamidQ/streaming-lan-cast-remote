@@ -101,15 +101,15 @@ function record(tabId, src) {
   const fresh = !m.has(key);                             // a genuinely new playlist, not a chunklist refresh
   m.set(key, src);
   while (m.size > 40) {                                  // bound memory
-    let victim = null;
-    for (const k of m.keys()) {                          // 1st choice: oldest rolling chunklist that isn't a master
-      const b = baseName(k);
-      if (!MASTER_NAME_RE.test(b) && SEGMENT_PLAYLIST_RE.test(b)) { victim = k; break; }
-    }
-    if (victim == null) for (const k of m.keys()) {      // else oldest non-master, so a master survives
-      if (!MASTER_NAME_RE.test(baseName(k))) { victim = k; break; }
-    }
-    m.delete(victim != null ? victim : m.keys().next().value);   // all masters -> drop oldest
+    // DASH players often fetch hundreds of separate WebM audio/video pieces.
+    // Evict those before a one-shot manifest, even when its URL has no suffix.
+    const rank = ([k, source]) => {
+      if (source.type === "file") return 0;
+      if (source.type === "dash" || MASTER_NAME_RE.test(baseName(k))) return 3;
+      return SEGMENT_PLAYLIST_RE.test(baseName(k)) ? 1 : 2;
+    };
+    const [victim] = [...m].reduce((a,b) => rank(a) <= rank(b) ? a : b);
+    m.delete(victim);
   }
   persistTab(tabId);                                     // survive event-page suspension
   // A newly-seen HLS playlist on the focused tab -> warm the quality list so the popup opens instantly.

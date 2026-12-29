@@ -223,6 +223,8 @@ def _same_track(ctrl, url):
 
 
 def log(msg):
+    # Truncated FFmpeg errors can start halfway through a signed media URL.
+    msg = re.sub(r"\S*\?\S*=\S*", "[redacted]", str(msg))
     msg = re.sub(r"(?i)(?:https?|hls)://\S+|(?:cookie|authorization|token)\s*[:=].*|[A-Za-z0-9_-]{28,}", "[redacted]", str(msg))
     try:
         print(f"[cast] {msg}", flush=True)

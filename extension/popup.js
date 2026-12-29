@@ -985,6 +985,14 @@ async function castCurrentTab() {
       }
       media = el.url;
     } else {
+      if (src.type === "file" && /[.]webm(?:[?#]|$)/i.test(src.url)) {
+        const video = await readPageMedia(tb.id);
+        if (video.blobOnly && !video.url) {
+          castEnabled();
+          notify("Only WebM fragments detected. Reload the movie page, press Play, then choose Reconnect & resume.", "err");
+          return;
+        }
+      }
       media = src.url;
       headers = JSON.stringify(src.headers || {});
       if (hls.length) medias = JSON.stringify(hls.map(s => s.url));
