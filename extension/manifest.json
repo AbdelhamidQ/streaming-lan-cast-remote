@@ -15,6 +15,7 @@
   "description": "Cast browser videos to your TV with full DLNA remote controls and episode navigation.",
   "host_permissions": [
     "http://127.0.0.1:9988/*",
+    "https://*.ts.net/*",
     "<all_urls>"
   ],
   "icons": {

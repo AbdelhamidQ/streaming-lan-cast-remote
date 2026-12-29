@@ -206,8 +206,8 @@
 
   <div id="noHelper" hidden>
     <div class="center" style="padding:14px 4px">
-      <div><span data-i18n="helperTitle">Helper not detected.</span></div>
-      <div class="muted" style="margin-top:6px" data-i18n="helperHint">Install the local helper, or start it and retry.</div>
+      <div><span id="noHelperTitle" data-i18n="helperTitle">Helper not detected.</span></div>
+      <div id="noHelperHint" class="muted" style="margin-top:6px" data-i18n="helperHint">Install the local helper, or start it and retry.</div>
       <div class="row">
         <button id="getHelper" data-i18n="getHelper">Get the helper</button>
         <button id="retryHelper" class="ghost" data-i18n="retry">Retry</button>
@@ -218,7 +218,7 @@
   <div id="needToken" hidden>
     <div class="center" style="padding:14px 4px">
       <div><span data-i18n="needTokenTitle">Token not set up.</span></div>
-      <div class="muted" style="margin-top:6px" data-i18n="needTokenHint">Paste the helper's token in the options.</div>
+      <div id="needTokenHint" class="muted" style="margin-top:6px" data-i18n="needTokenHint">Paste the helper's token in the options.</div>
       <div class="row"><button id="openOptions" class="ghost" data-i18n="openOptions">Open options</button></div>
     </div>
   </div>
@@ -355,6 +355,7 @@
   </details>
 </body>
 <script src="browser-polyfill.js"></script>
+<script src="server-config.js"></script>
 <script src="constants.js"></script>
 <script src="popup.js"></script>
 </html>

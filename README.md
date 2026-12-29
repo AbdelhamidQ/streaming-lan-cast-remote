@@ -110,3 +110,13 @@ The installer sets up an isolated virtual environment, registers auto-start on l
 ## License & Credits
 - Upstream project: **[fabriziosantidev/streaming-lan-cast](https://github.com/fabriziosantidev/streaming-lan-cast)** by Fabrizio Santi.
 - License: **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
+
+## Always-on Linux server
+
+The server runs the Python helper. Chrome supplies the selected media address and any captured request headers to that server. Use only a trusted machine. The active video can continue after Chrome closes, subject to source expiry. Browser sync and fetching the next episode still need Chrome.
+
+- The sample [user service](scripts/lan-cast.service) expects this repository in `~/.t3/projects/streaming-lan-cast-remote` with a `.venv` containing the requirements and yt-dlp. Install FFmpeg separately. Enable lingering to run without a desktop session.
+- Set `SLC_SERVE_HOST` to the server's full Tailscale DNS name without a port, `SLC_RENDERER_URL` to the TV's DLNA description URL and `SLC_RENDERER_ID` to its UDN in `~/.streaming-lan-cast/server.env`. Keep the pairing token and environment file outside Git.
+- Proxy loopback port 9988 with Tailscale Serve HTTPS. Allow the TV's IP alone to connect to the server's Wi-Fi interface on TCP 8088. If the TV changes address, verify its UDN and update both the URL and the firewall rule.
+- In the deployed unpacked extension copy, set `globalThis.LAN_CAST_SERVER = "https://your-server.your-tailnet.ts.net:8445";` in `server-config.js`. Reload the extension and pair it with the server token. Keep the Git copy on its local default.
+- Check `systemctl --user status lan-cast` and `~/.streaming-lan-cast/events.jsonl` on the server. Restarting the service interrupts active playback.

@@ -1,5 +1,6 @@
-// Streaming LAN Cast popup: loopback fetch to the local helper (127.0.0.1:9988).
-// CONTROL / TOKEN_HEADER / DETECT_PERM come from constants.js (loaded first in popup.html).
+// Streaming LAN Cast popup: communicates with the configured helper/server (local loopback or Tailscale HTTPS).
+// SERVER_CONFIG / CONTROL / IS_SERVER_MODE / TOKEN_HEADER / DETECT_PERM / helperFetch come from
+// server-config.js + constants.js (loaded first in popup.html).
 // Pages the helper resolves itself. Everything else goes through the sniffer, which is the general
 // path, so this list routes rather than restricts. Matched on the host: a page that carries another
 // address in its query string is not that host and must not be routed as if it were.
@@ -93,25 +94,27 @@ async function initTheme() {
   });
 }
 
+function noHelperMsg() { return IS_SERVER_MODE ? "Couldn't reach the cast server." : t("errNoHelper"); }
+function needTokenMsg() { return IS_SERVER_MODE ? "Paste the cast server's token in the options." : t("needTokenHint"); }
+
+function applyModeUI() {
+  if (!IS_SERVER_MODE) return;
+  $("lidHelp")?.remove();
+  $("getHelper").hidden = true;
+  $("needTokenHint").textContent = needTokenMsg();
+  $("tvTabSyncBtn").title = "Jump TV to browser player time";
+  if (SERVER_CONFIG.valid) {
+    $("title").title = "Cast server: " + SERVER_CONFIG.host;
+    $("noHelperTitle").textContent = "Cast server not reachable.";
+    $("noHelperHint").textContent = "Check that Tailscale is connected and " + SERVER_CONFIG.host + " is running, then retry.";
+  } else {
+    $("noHelperTitle").textContent = "Invalid server configuration.";
+    $("noHelperHint").textContent = SERVER_CONFIG.error;
+  }
+}
+
 async function call(path, opts) {
-  const init = { cache: "no-store", headers: authToken ? { [TOKEN_HEADER]: authToken } : {} };
-  if (opts && opts.method) init.method = opts.method;
-  if (opts && opts.body != null) {
-    init.body = opts.body;
-    init.headers["Content-Type"] = "application/x-www-form-urlencoded";
-  }
-  // A caller that is holding up the first view can cap the wait: a connection to a port nothing
-  // listens on is refused immediately on some systems and left hanging on others, and the popup has
-  // nothing to show until this answers.
-  let timer;
-  if (opts && opts.timeoutMs) {
-    const ac = new AbortController();
-    init.signal = ac.signal;
-    timer = setTimeout(() => ac.abort(), opts.timeoutMs);
-  }
-  let r;
-  try { r = await fetch(CONTROL + path, init); }
-  finally { clearTimeout(timer); }
+  const r = await helperFetch(path, Object.assign({}, opts, { token: authToken }));
   if (r.status === 401 || r.status === 403) {
     const e = new Error("unauthorized"); e.unauthorized = true; throw e;
   }
@@ -174,9 +177,14 @@ async function activeTab() {
 }
 
 async function init() {
+  if (!SERVER_CONFIG.valid) { stopAll(); setLive(false); return view("noHelper"); }
   let ping;
-  try { ping = await call("/ping", { timeoutMs: 2500 }); }
-  catch (e) { stopAll(); setLive(false); return view(e && e.unauthorized ? "needToken" : "noHelper"); }
+  try { ping = await call("/ping", { timeoutMs: IS_SERVER_MODE ? 5000 : 2500 }); }
+  catch (e) {
+    stopAll(); setLive(false);
+    if (e && e.redirectBlocked) notify("Server redirect blocked to protect token.", "err");
+    return view(e && e.unauthorized ? "needToken" : "noHelper");
+  }
   checkHelperVersion(ping);
   let status = {};
   try { status = await call("/status"); } catch {}
@@ -191,7 +199,9 @@ async function init() {
 function checkHelperVersion(ping) {
   $("helperOld").hidden = true;
   if (!/^0\.5\.17\.[123]$/.test(ping.version)) {
-    notify("Remote and helper versions differ. Install the matching Remote helper.", "err");
+    notify(IS_SERVER_MODE
+      ? "Remote and server versions differ. Update the cast server to the matching version."
+      : "Remote and helper versions differ. Install the matching Remote helper.", "err");
   }
   setupRecovery().catch(() => notify("Recovery controls unavailable", "err"));
 }
@@ -201,9 +211,11 @@ function startStatusPoll() {
   stopStatusPoll();
   statusTimer = setInterval(async () => {
     let s;
-    try { s = await call("/status",{timeoutMs:1400}); }
+    try { s = await call("/status",{timeoutMs: IS_SERVER_MODE ? 3500 : 1400}); }
     catch {
-      if (!$("castingView").hidden) stage(1,"Helper unavailable","Waiting for the local helper to respond…");
+      if (!$("castingView").hidden) stage(1,
+        IS_SERVER_MODE ? "Server unavailable" : "Helper unavailable",
+        IS_SERVER_MODE ? "Waiting for the cast server to respond…" : "Waiting for the local helper to respond…");
       return;
     }
     reflectCast(s);
@@ -214,7 +226,7 @@ function startStatusPoll() {
     // flag never disturbs the picker.
     if (s.perror && inCasting && Date.now() >= suppressUntil) {
       suppressUntil = Date.now() + RECAST_SUPPRESS_MS;
-      try { await call("/stop"); } catch { notify("Could not stop playback. Check the helper.", "err"); return; }
+      try { await call("/stop"); } catch { notify(IS_SERVER_MODE ? "Could not stop playback. Check the cast server." : "Could not stop playback. Check the helper.", "err"); return; }
       try { await browser.storage.session.remove("castQuals"); } catch {}
       stage(1,"Stream expired","Reload the movie page, press Play and try again.","error");
       return showPicker();
@@ -445,7 +457,7 @@ async function changeCastQuality(val) {
     } else {
       await call("/quality?value=" + encodeURIComponent(val));
     }
-  } catch { notify(t("errNoHelper"), "err"); }
+  } catch { notify(noHelperMsg(), "err"); }
   setTimeout(() => setQSpin(false), RECAST_REENABLE_MS);       // proxy is up by then
 }
 
@@ -522,7 +534,7 @@ async function showPicker() {
   if ((tb.url || "") !== activeUrl) { recUrl = ""; recLive = false; recTried = 0; }   // another page, another recording
   activeUrl = tb.url || "";
   try { mergeDevices((await call("/devices")).devices || []); }
-  catch { stopAll(); setLive(false); return view("noHelper"); }
+  catch (e) { stopAll(); setLive(false); return view(e && e.unauthorized ? "needToken" : "noHelper"); }
   startScan();
   loadQualities();
   refreshDetectUI();
@@ -536,7 +548,7 @@ async function scanLoop() {
   if (!pickerActive) return;
   let res;
   try { res = await call("/devices?fresh=1"); }
-  catch { stopAll(); setLive(false); return view("noHelper"); }
+  catch (e) { stopAll(); setLive(false); return view(e && e.unauthorized ? "needToken" : "noHelper"); }
   if (!pickerActive) return;
   mergeDevices(res.devices || []);
   updateSourceStatus();              // refresh the detected-source line while the picker is open
@@ -1006,7 +1018,9 @@ function reflectCast(s) {
       return;
     }
     if (has("device-unavailable") || has("unreachable-timeout"))
-      return stage(2,"TV unreachable","Check that the TV is on and connected to the same network, then select it again.","error");
+      return stage(2,"TV unreachable", IS_SERVER_MODE
+        ? "Check that the TV is on and reachable from the cast server, then select it again."
+        : "Check that the TV is on and connected to the same network, then select it again.","error");
     if ((!frame && has("source-empty")) || has("dash-start-failed") || s.perror)
       return stage(1,"No video data","Refresh the video page and press Play to get a fresh stream, then retry.","error");
     if (!frame) return stage(has("stream-open") ? 3 : 2,"Playback didn’t start",
@@ -1030,7 +1044,9 @@ function reflectCast(s) {
   if (has("tv-connect")) return stage(2,"Connecting to TV","Waiting for the TV to request video.");
   if (has("dash-encoder")) return stage(1,"Buffering video","Preparing the first frames for the TV.");
   if (has("source-check")) return stage(1,"Preparing video","Checking the format and choosing audio and video tracks.");
-  return stage(2,"Locating TV","Checking the selected device on your network.");
+  return stage(2,"Locating TV", IS_SERVER_MODE
+    ? "Checking the selected device on the server's network."
+    : "Checking the selected device on your network.");
 }
 
 async function castCurrentTab() {
@@ -1160,10 +1176,12 @@ async function submitCast() {
       (pgNote ? `&pg=${encodeURIComponent(pgNote)}` : ``);
     if (body.length > 262144) throw new Error("Request too large. Try a smaller caption file.");
     castFrom = -1; castBehind = 0;      // consumed: a later plain cast opens on the live edge
-    stage(1,"Checking stream","The laptop is validating the video source and the selected quality.");
+    stage(1,"Checking stream", IS_SERVER_MODE
+      ? "The cast server is validating the video source and the selected quality."
+      : "The laptop is validating the video source and the selected quality.");
     const r = await call("/cast", { method: "POST", body });
     if (r.ok && !r.already) {
-      stage(1,"Starting the helper","Waiting for the first video data.");
+      stage(1, IS_SERVER_MODE ? "Starting cast server" : "Starting the helper", "Waiting for the first video data.");
       if (customStartInput) customStartInput.value = "";
       browser.runtime.sendMessage({
         cmd: "setCastCtx",
@@ -1178,14 +1196,14 @@ async function submitCast() {
     else if (r.already) { dismissed = null; showCasting(r.name,whatOf(r),r.url,r.quality); }
     else { stage(1,"Stream unavailable",castFailMsg(r),"error"); }
   } catch (e) {
-    stage(1,"Couldn’t start cast",e.unauthorized ? t("needTokenHint") : e.message || t("errNoHelper"),"error");
+    stage(1,"Couldn’t start cast",e.unauthorized ? needTokenMsg() : e.message || noHelperMsg(),"error");
   }
 }
 
 async function stopCast() {
   dismissed = lastSession; $("journey").hidden = true;
   clearTimeout(jumpTimer); jumpTarget = null;
-  try { await call("/stop"); } catch { notify("Could not stop playback. Check the helper.", "err"); return; }
+  try { await call("/stop"); } catch { notify(IS_SERVER_MODE ? "Could not stop playback. Check the cast server." : "Could not stop playback. Check the helper.", "err"); return; }
   try { await browser.storage.session.remove("castQuals"); } catch {}   // the cached quality list is stale now
   await showPicker();
 }
@@ -1241,19 +1259,19 @@ function rewindFollow(sec) {
 const FROM_THE_TOP = 864000;   // further back than any window reaches, so it lands on its oldest
 $("rewindStart").addEventListener("click", async () => {
   try { await call(castReplay ? rewindFollow(FROM_THE_TOP) : rewindTo(0)); }
-  catch { notify(t("errNoHelper"), "err"); }
+  catch { notify(noHelperMsg(), "err"); }
 });
 $("rewindHere").addEventListener("click", async () => {
   // A page that answers how far behind the edge it sits names the point by that distance; one that
   // answers only its own time names it by that time, which a window over a recording counts the same way.
   try { await call(castReplay && castBehindNow > 0 ? rewindFollow(castBehindNow) : rewindTo(pagePos)); }
-  catch { notify(t("errNoHelper"), "err"); }
+  catch { notify(noHelperMsg(), "err"); }
 });
 $("backLive").addEventListener("click", async () => {
   // On a replay the edge is a point of the window like any other, reached by asking for no distance
   // behind it; on a cast with a recording it is the other source, and switching back to it.
   try { await call(castReplay ? rewindFollow(0) : "/rewind?live=1"); }
-  catch { notify(t("errNoHelper"), "err"); }
+  catch { notify(noHelperMsg(), "err"); }
 });
 $("notice").addEventListener("click", () => { $("notice").hidden = true; clearTimeout(noticeTimer); });
 $("helperOld").addEventListener("click", (e) => { e.preventDefault(); browser.tabs.create({ url: SITE_URL + "#update" }); });
@@ -1530,6 +1548,7 @@ document.addEventListener("keydown", (e) => {
 
 // boot
 localize();
+applyModeUI();
 initTheme();
 startTvPoll();
 browser.storage.local.get("autoPlayNext").then((s) => { $("autoNextToggle").checked = !!s.autoPlayNext; }).catch(() => {});
@@ -1563,7 +1582,8 @@ async function refreshRecovery() {
 async function setupRecovery() {
   await refreshRecovery();
   $("recoveryPanel").hidden = false;
-  $("lidHelp").hidden = (await browser.runtime.getPlatformInfo()).os !== "win";
+  const lidHelp = $("lidHelp");
+  if (lidHelp) lidHelp.hidden = IS_SERVER_MODE || (await browser.runtime.getPlatformInfo()).os !== "win";
   $("syncMode").value = (await browser.storage.local.get("syncMode")).syncMode || "off";
   $("syncMode").onchange = () => browser.storage.local.set({syncMode:$("syncMode").value});
   $("autoRecover").onchange = () => recovery({auto:Number($("autoRecover").checked)}).catch(() => notify("Could not save setting", "err"));

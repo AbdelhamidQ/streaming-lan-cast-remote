@@ -7,7 +7,9 @@
 // In Chrome the background is a service worker (no <script> tags), so the polyfill is loaded here
 // for browser.* and promise-returning onMessage. In Firefox it is an event page and the polyfill is
 // already loaded via the manifest's background.scripts, so importScripts is absent and this is skipped.
-if (typeof importScripts === "function") importScripts("browser-polyfill.js");
+if (typeof importScripts === "function") {
+  importScripts("browser-polyfill.js", "server-config.js", "constants.js");
+}
 
 // Headers the sniffer captures to replay. Keep in sync with the helper's _REPLAY_HEADERS
 // (helper/streaming-lan-cast-helper.py). That set is the security boundary; this must be a subset.
@@ -30,9 +32,7 @@ const recCache = new Map();  // tabId -> {rec, ts}
 const recLast = new Map();   // tabId -> last resolve time (a running stream keeps minting playlists)
 const qualTimer = new Map(); // tabId -> debounce timer id
 const qualLast = new Map();  // tabId -> last precompute time (rate-limit a busy live stream)
-// Loopback control server + auth header (mirrors constants.js, which the popup loads; keep in sync).
-const HELPER_CTRL = "http://127.0.0.1:9988";
-const HELPER_TOKEN_HEADER = "X-LanCast-Token";
+// Control server, token header, and validated helperFetch come from server-config.js + constants.js.
 
 // The MV3 background is a non-persistent event page: it's suspended when idle, dropping perTab.
 // Mirror detected sources into storage.session so the popup can still read them after a suspend
@@ -205,9 +205,7 @@ async function precomputeQualities(tabId) {
       + "&ladder=" + encodeURIComponent(JSON.stringify(lr.ladder || {}));
     let token = "";
     try { token = (await browser.storage.local.get("token")).token || ""; } catch {}
-    const headers = { "Content-Type": "application/x-www-form-urlencoded" };
-    if (token) headers[HELPER_TOKEN_HEADER] = token;
-    const r = await fetch(HELPER_CTRL + "/qualities", { method: "POST", cache: "no-store", headers, body });
+    const r = await helperFetch("/qualities", { method: "POST", token, body });
     const j = await r.json().catch(() => null);
     if (j && j.ok) qualCache.set(tabId, { qualities: j.qualities || [], matrix: j.matrix || [], ts: Date.now() });
   } catch {}
@@ -229,9 +227,7 @@ async function resolveRecording(tabId) {
       + "&h=" + encodeURIComponent(JSON.stringify(hs));
     let token = "";
     try { token = (await browser.storage.local.get("token")).token || ""; } catch {}
-    const headers = { "Content-Type": "application/x-www-form-urlencoded" };
-    if (token) headers[HELPER_TOKEN_HEADER] = token;
-    const r = await fetch(HELPER_CTRL + "/recording", { method: "POST", cache: "no-store", headers, body });
+    const r = await helperFetch("/recording", { method: "POST", token, body });
     const j = await r.json().catch(() => null);
     if (j && j.ok && j.rec) recCache.set(tabId, { rec: j.rec, ts: Date.now() });
   } catch {}
@@ -406,14 +402,11 @@ let autoNextTimer = null;
 async function helperCallBg(path, opts) {
   let token = "";
   try { token = (await browser.storage.local.get("token")).token || ""; } catch {}
-  const headers = token ? { [HELPER_TOKEN_HEADER]: token } : {};
-  const init = { cache: "no-store", headers };
-  if (opts && opts.method) init.method = opts.method;
-  if (opts && opts.body != null) {
-    init.body = opts.body;
-    headers["Content-Type"] = "application/x-www-form-urlencoded";
-  }
-  const r = await fetch(HELPER_CTRL + path, init);
+  const r = await helperFetch(path, {
+    method: opts && opts.method,
+    body: opts && opts.body,
+    token,
+  });
   return r.json();
 }
 

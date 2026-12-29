@@ -33,8 +33,9 @@
 </head>
 <body>
   <h1 data-i18n="optionsTitle">Streaming LAN Cast: Settings</h1>
-  <p class="muted" data-i18n="optionsHelp">Paste the helper's token. You'll find it in the file ~/.streaming-lan-cast/token in your home folder (the helper also prints it on startup).</p>
-  <label for="token" data-i18n="optionsTokenLabel">Helper token</label>
+  <p class="muted" id="optionsHelp" data-i18n="optionsHelp">Paste the helper's token. You'll find it in the file ~/.streaming-lan-cast/token in your home folder (the helper also prints it on startup).</p>
+  <p class="muted" id="serverInfo" hidden></p>
+  <label for="token" id="tokenLabel" data-i18n="optionsTokenLabel">Helper token</label>
   <div class="trow">
     <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="a1b2c3...">
     <button id="paste" type="button" class="ghost" data-i18n="paste">Paste</button>
@@ -44,6 +45,7 @@
     <span id="saved"></span>
   </div>
 <script src="browser-polyfill.js"></script>
+<script src="server-config.js"></script>
 <script src="constants.js"></script>
 <script src="options.js"></script>
 </body>
