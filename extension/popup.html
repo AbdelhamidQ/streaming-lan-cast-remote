@@ -210,6 +210,14 @@
       <input id="manualUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://…/stream.m3u8">
       <button type="button" id="manualPaste" class="ghost" data-i18n="paste">Paste</button>
     </div>
+    <button id="resumeSaved" class="ghost" hidden>Resume</button>
+    <details style="margin:8px 0">
+      <summary>Captions · Samsung DLNA</summary>
+      <select id="tracks" style="width:100%;margin:6px 0"><option value="">Off</option></select>
+      <input id="subtitleFile" type="file" accept=".srt,.vtt" style="max-width:100%">
+      <label class="toggle-row">Offset (seconds) <input id="offset" type="number" step=".5" value="0" style="width:64px"></label>
+      <small>Choose a loaded video track or a UTF-8 SRT/VTT file before casting.</small>
+    </details>
     <div id="castRow" class="row"><button id="castBtn" data-i18n="castButton">Cast this tab</button></div>
     <div id="startRow" class="row" hidden>
       <button id="startAtZero">
@@ -294,6 +302,16 @@
       <button id="backLive" class="ghost"><span class="lbl">Live</span></button>
     </div>
   </div>
+  <details id="recoveryPanel" hidden style="margin:10px 0 4px">
+    <summary>Playback &amp; diagnostics</summary>
+    <label class="toggle-row">Auto reconnect <input type="checkbox" id="autoRecover"></label>
+    <label class="toggle-row">Browser sync
+      <select id="syncMode"><option value="off">Off</option><option value="paused">Paused standby</option><option value="both">Two-way</option></select>
+    </label>
+    <small>Standby pauses the browser. Two-way keeps both playing and may use double bandwidth.</small>
+    <p id="recoveryStatus"></p>
+    <div class="row"><button id="exportLog" class="ghost">Export events</button><button id="clearSaved" class="ghost">Clear history</button></div>
+  </details>
 </body>
 <script src="browser-polyfill.js"></script>
 <script src="constants.js"></script>

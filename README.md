@@ -7,6 +7,18 @@ A modified, self-contained edition of [Streaming LAN Cast](https://github.com/fa
 
 ---
 
+## Playback recovery · Remote 0.5.17.1
+
+Use the matching unpacked extension and helper. Reload the extension after updating its files. The Remote build checks the local pair instead of advertising the stock installer.
+
+- For DLNA HLS movies with a known duration the helper records the last valid TV time about every two seconds, even with the popup closed. Open the same page, select your TV and use **Reconnect & resume** to start three seconds earlier. The page URL must match exactly. Multiple videos on one URL share a checkpoint.
+- **Playback & diagnostics** includes auto reconnect (on by default), history clearing and a local event export. Recovery requires evidence of a source failure, starvation or lost TV contact, and the TV must still identify the same stream. The helper tries up to three times per cast. Stop cancels the cast. Expired URLs can require refreshing the page and playing briefly to detect a fresh source.
+- Browser sync is opt-in. **Paused standby** follows the TV with a paused video. **Two-way** plays both, including audio, and sends detected browser seeks and playback changes to the TV. It can drift or buffer. The original tab must contain a single matching HTML video, including accessible frames. Players with inaccessible internals or several matching videos are skipped.
+- Before casting, **Captions** offers loaded HTML text tracks and UTF-8 SRT or WebVTT upload with a timing offset. The helper advertises a Samsung SRT sidecar to the receiver. TV firmware determines whether it appears. Captions are per cast. Large files can exceed the 256 KiB encoded request limit.
+- Local files under `~/.streaming-lan-cast/` include `progress.json` (50 hashed page keys), `recovery.json` and `events.jsonl` (2 MB plus one rotated copy). **Export events** includes up to 2,000 recent events without page URLs or headers. Keep the older raw system-temp logs private. Clearing history during playback allows the next sample to record the active video again.
+
+Run `python -m unittest discover -s tests` for simulated TV tests.
+
 ## What's Added Over Upstream (`v0.5.17`)
 
 ### 1. Better DLNA Stream Compatibility & VOD Seeking

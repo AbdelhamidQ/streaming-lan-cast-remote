@@ -187,24 +187,12 @@ async function init() {
   startStatusPoll();
 }
 
-// Prompt when the local helper is behind the latest published version. The helper reports `latest`
-// (and `min_ext`, the minimum extension that helper needs) from the release manifest, so a helper-only
-// release can nudge without shipping a new extension. Only prompt when this extension can actually drive
-// that helper: if the latest helper needs a newer extension than this one, stay quiet until the store
-// updates the extension. A helper too old to report `latest` falls back to comparing against this
-// extension's own version.
 function checkHelperVersion(ping) {
-  const mm = (v) => { const p = String(v || "").split("."); return (Number(p[0]) || 0) * 1e6 + (Number(p[1]) || 0) * 1e3 + (Number(p[2]) || 0); };
-  const helper = ping && ping.version;
-  let behind;
-  if (ping && ping.latest) {
-    const helperOld = !helper || mm(helper) < mm(ping.latest);
-    const extOk = !ping.min_ext || mm(browser.runtime.getManifest().version) >= mm(ping.min_ext);
-    behind = helperOld && extOk;
-  } else {
-    behind = !helper || mm(helper) < mm(browser.runtime.getManifest().version);
+  $("helperOld").hidden = true;
+  if (ping.version !== browser.runtime.getManifest().version) {
+    notify("Remote and helper versions differ. Install the matching Remote helper.", "err");
   }
-  $("helperOld").hidden = !behind;
+  setupRecovery().catch(() => notify("Recovery controls unavailable", "err"));
 }
 function stopAll() { stopScan(); stopStatusPoll(); }
 
@@ -513,6 +501,7 @@ async function refreshStartRow() {
 }
 
 async function showPicker() {
+  refreshRecovery().catch(() => {});
   setLive(false);
   view("picker");
   qCtx.castQuality.url = ""; qCtx.castQuality.value = "best";   // reset casting-view menu tracking
@@ -1021,9 +1010,14 @@ async function castCurrentTab() {
   const castWindow = !dvrRec && !supplied && pageWindow > 0
     && (castBehind > 0 || (pageLive && replayableLive(url)));
   try {
+    const caption = supplied || dev.kind === "cast" ? "" : await selectedCaption(tb.id);
     const customStartInput = $("customStartTime");
     const customStartSec = customStartInput ? parseTimestampInput(customStartInput.value) : -1;
     if (customStartSec >= 0) { castFrom = customStartSec; }
+    else if (!supplied && media && dev.kind !== "cast" && castFrom < 0) {
+      const current = await readPageMedia(tb.id);
+      if (!current.live && current.t >= 3 && current.t < current.d - 5) castFrom = current.t;
+    }
     // POST: the captured request headers (incl. Cookie) go in the body, never the URL/query.
     const body =
       `url=${encodeURIComponent(url)}&device=${encodeURIComponent(dev.host)}` +
@@ -1035,18 +1029,20 @@ async function castCurrentTab() {
       (dvrRec ? `&dvrrec=${encodeURIComponent(dvrRec)}` : ``) +
       (dvrRec && castFrom >= 0 ? `&dvrstart=${Math.floor(castFrom)}` : ``) +
       (!dvrRec && castFrom > 0 ? `&start=${Math.floor(castFrom)}` : ``) +
+      (caption ? "&caption=" + encodeURIComponent(caption) : "") +
       (customStartSec === 0 ? `&noautoseek=1` : ``) +
       (!dvrRec && castBehind > 0 ? `&behind=${Math.floor(castBehind)}` : ``) +
       (castWindow ? `&window=${Math.floor(pageWindow)}` : ``) +
       // what the page reported, for the helper's log
       (pgNote ? `&pg=${encodeURIComponent(pgNote)}` : ``);
+    if (body.length > 262144) throw new Error("Request too large. Try a smaller caption file.");
     castFrom = -1; castBehind = 0;      // consumed: a later plain cast opens on the live edge
     const r = await call("/cast", { method: "POST", body });
-    if (r.ok) {
+    if (r.ok && !r.already) {
       if (customStartInput) customStartInput.value = "";
       browser.runtime.sendMessage({
         cmd: "setCastCtx",
-        ctx: { tabId: tb.id, url: r.url || url, device: dev.host, name: dev.name, kind: dev.kind || "dlna", quality: r.quality || quality }
+        ctx: { tabId: tb.id, manual: !!supplied, url: r.url || url, device: dev.host, name: dev.name, kind: dev.kind || "dlna", quality: r.quality || quality }
       }).catch(() => {});
       // remember this cast's quality list extension-wide so the cast view shows it in any window/tab
       // without re-deriving it (the renditions don't change for the life of the cast).
@@ -1375,3 +1371,95 @@ browser.storage.local.get("autoPlayNext").then((s) => { $("autoNextToggle").chec
   authToken = st.token || "";
   init();
 })();
+
+async function recovery(fields = {}) {
+  const tab = await activeTab();
+  return call("/recovery", {method:"POST", body:new URLSearchParams({url:tab.url || "", ...fields}).toString()});
+}
+
+async function refreshRecovery() {
+  const { progress:p, auto, active, events=[] } = await recovery({recent:1});
+  if (!p) return;
+  $("autoRecover").checked = auto;
+  $("resumeSaved").hidden = !p.pos || p.pos >= p.dur - 8 || active;
+  $("resumeSaved").textContent = "Reconnect & resume · " + fmtClock(p.pos);
+  $("recoveryStatus").textContent = p.pos
+    ? (active ? "TV · " : "Saved · ") + fmtClock(p.pos) + " / " + fmtClock(p.dur) + " · retries " + p.retries
+    : "No checkpoint for this page.";
+  const last = events.at(-1);
+  if (last) {
+    const buffer = last.queued == null ? "" : " · " + (last.queued/1048576).toFixed(1) + " MB queued";
+    $("recoveryStatus").textContent += " Latest event · " + last.event + buffer;
+  }
+}
+
+async function setupRecovery() {
+  await refreshRecovery();
+  $("recoveryPanel").hidden = false;
+  $("syncMode").value = (await browser.storage.local.get("syncMode")).syncMode || "off";
+  $("syncMode").onchange = () => browser.storage.local.set({syncMode:$("syncMode").value});
+  $("autoRecover").onchange = () => recovery({auto:Number($("autoRecover").checked)}).catch(() => notify("Could not save setting", "err"));
+  $("resumeSaved").onclick = async () => {
+    const {progress:p} = await recovery();
+    if (!p.pos || !selectedId) return notify("Select your TV first.");
+    $("customStartTime").value = fmtClock(Math.max(0, p.pos - 3));
+    await castCurrentTab();
+  };
+  $("clearSaved").onclick = async () => {
+    await recovery({clear:1});
+    await refreshRecovery();
+  };
+  $("exportLog").onclick = async () => {
+    const {events} = await recovery({events:1});
+    if (!events) return notify("Event history unavailable", "err");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(events,null,2)], {type:"application/json"}));
+    a.download = "cast-events.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  setInterval(() => {
+    if ($("recoveryPanel").open) refreshRecovery().catch(() => {});
+  }, 3000);
+  const tb = await activeTab();
+  const frames = await browser.scripting.executeScript({
+    target:{tabId:tb.id, allFrames:true},
+    func:() => Array.from(document.querySelectorAll("video")).flatMap((v,i) =>
+      Array.from(v.textTracks,(t,j) => ({i,j,label:t.label || t.language || t.kind, count:t.cues?.length}))
+        .filter(t => t.count))
+  }).catch(() => []);
+  const lang = (await browser.storage.local.get("captionLang")).captionLang;
+  for (const {frameId,result} of frames) for (const track of result || []) {
+    const opt = new Option(track.label, JSON.stringify([frameId,track.i,track.j]));
+    $("tracks").add(opt);
+    if (lang === track.label) opt.selected = true;
+  }
+  $("tracks").onchange = () => browser.storage.local.set({captionLang:$("tracks").value ? $("tracks").selectedOptions[0].text : ""});
+}
+
+function subtitleText(text, offset) {
+  const stamp = seconds => new Date(Math.max(0,Math.round(seconds*1000))).toISOString().slice(11,23).replace(".",",");
+  const seconds = value => value.replace(",",".").split(":").reduce((n,x) => n*60+Number(x),0);
+  const lines = [];
+  for (const block of text.replace(/\r/g,"").split(/\n\s*\n/)) {
+    const m = block.match(/^(?:[^\n]*\n)?([\d:]+[.,]\d+)\s+-->\s+([\d:]+[.,]\d+)[^\n]*\n([\s\S]+)/);
+    if (!m || seconds(m[2])+offset <= 0) continue;
+    lines.push([lines.length+1, stamp(seconds(m[1])+offset)+" --> "+stamp(seconds(m[2])+offset), m[3].trim()].join("\n"));
+  }
+  if (!lines.length) throw new Error("No usable subtitle cues");
+  return lines.join("\n\n")+"\n";
+}
+
+async function selectedCaption(tabId) {
+  const file = $("subtitleFile").files[0];
+  const offset = Number($("offset").value) || 0;
+  if (file) return subtitleText(await file.text(), offset);
+  if (!$("tracks").value) return "";
+  const [frame,i,j] = JSON.parse($("tracks").value);
+  const [{result}] = await browser.scripting.executeScript({
+    target:{tabId,frameIds:[frame]}, args:[i,j],
+    func:(i,j) => Array.from(document.querySelectorAll("video")[i].textTracks[j].cues,
+      c => "00:"+c.startTime.toFixed(3)+" --> 00:"+c.endTime.toFixed(3)+"\n"+c.text).join("\n\n")
+  });
+  return subtitleText(result, offset);
+}

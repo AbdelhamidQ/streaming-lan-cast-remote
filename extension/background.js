@@ -650,3 +650,58 @@ if (browser.alarms && browser.alarms.onAlarm) {
   });
 }
 ensureAutoNextWatcher();
+
+// Work only in the original tab and one unambiguous video of matching duration.
+let syncing = false;
+async function syncPlayback() {
+  if (syncing || epSwitchBusy) return;
+  syncing = true;
+  try {
+    const {syncMode:mode} = await browser.storage.local.get("syncMode");
+    if (!["paused","both"].includes(mode)) return;
+    const {lastCast:c} = await browser.storage.session.get("lastCast");
+    if (!c || c.manual || c.kind !== "dlna") return;
+    const tab = await browser.tabs.get(c.tabId);
+    if (tab.url !== c.url) return;
+    const r = await helperCallBg("/recovery", {method:"POST",body:new URLSearchParams({url:c.url}).toString()});
+    const p = r.progress;
+    if (!r.active || !p?.pos || Date.now()/1000 - p.ts > 6) return;
+    const results = await browser.scripting.executeScript({
+      target:{tabId:c.tabId, allFrames:true}, args:[p.dur],
+      func:dur => Array.from(document.querySelectorAll("video")).filter(v => Math.abs(v.duration-dur)<3).length
+    });
+    const frames = results.filter(x => x.result);
+    if (frames.length !== 1 || frames[0].result !== 1) return;
+    const [{result:action}] = await browser.scripting.executeScript({
+      target:{tabId:c.tabId,frameIds:[frames[0].frameId]}, args:[p,mode],
+      func:(p,mode) => {
+        const v = [...document.querySelectorAll("video")].find(v => Math.abs(v.duration-p.dur)<3);
+        if (!v || v.ended) return null;
+        const old = v.__slcSync;
+        const pause = mode === "paused" || p.state === "PAUSED_PLAYBACK";
+        const now = Date.now();
+        if (mode === "both" && old?.pid === p.pid && old.mode === mode && now-old.time < 7000) {
+          if (now < old.until) return null;
+          const expected = old.pos + (old.paused ? 0 : (now-old.time)/1000);
+          const action = Math.abs(v.currentTime-expected)>5 ? "seek" :
+            v.paused !== old.paused ? (v.paused ? "pause" : "play") : "";
+          if (action) {
+            v.__slcSync = {pid:p.pid, mode, time:now, until:now+4000, pos:v.currentTime, paused:v.paused};
+            return {action,t:Math.floor(v.currentTime)};
+          }
+        }
+        if (pause && !v.paused) v.pause();
+        if (!v.seeking && Math.abs(v.currentTime-p.pos) > (pause ? 3 : 4)) v.currentTime = p.pos;
+        if (!pause && v.paused) v.play().catch(() => {});
+        v.__slcSync = {pid:p.pid,mode,time:now,until:0,pos:v.currentTime,paused:v.paused};
+        return null;
+      }
+    });
+    if (action && (await browser.tabs.get(c.tabId)).url === c.url) {
+      await helperCallBg("/tv/control", {method:"POST",body:new URLSearchParams({...action,pid:p.pid}).toString()});
+    }
+  } catch { /* Closed tab, unavailable frame or offline helper. */ }
+  finally { syncing = false; }
+}
+setInterval(syncPlayback, 2500);
+browser.alarms.onAlarm.addListener(a => { if (a.name === "slc-autonext") syncPlayback(); });

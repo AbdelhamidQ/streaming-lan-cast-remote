@@ -46,6 +46,7 @@ Usage:
 #  11. Entry point and argument dispatch (main)
 
 import argparse
+import hashlib
 import getpass
 import gzip
 import html
@@ -70,12 +71,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 
-HELPER_VERSION = "0.5.17"  # reported to the extension via /ping; for a release bump this and the .iss
-                           # (the extension version is independent now; see version.json / checkHelperVersion)
-# Canonical "latest published helper" manifest, checked in the background so /ping can tell the
-# extension when a newer helper is out and the minimum extension that helper needs (docs/version.json).
-VERSION_URL = "https://fabriziosantidev.github.io/streaming-lan-cast/version.json"
-_UPDATE = {"latest": "", "min_ext": ""}   # last successful check; stays empty until/unless one succeeds
+HELPER_VERSION = "0.5.17.1"  # paired Remote helper and extension release
 DEFAULT_URL = ""           # the extension passes the stream URL per cast
 DEFAULT_TV = ""            # the extension passes the chosen renderer's IP per cast
 DMR_PORT = 9197
@@ -158,7 +154,74 @@ def _child_python():
     return exe
 
 
+HISTORY = os.path.join(TOKEN_DIR, "progress.json")
+EVENTS = os.path.join(TOKEN_DIR, "events.jsonl")
+PREFS = os.path.join(TOKEN_DIR, "recovery.json")
+CAPTIONS = os.path.join(TOKEN_DIR, "captions.srt")
+_caption = b""
+_event_lock = threading.Lock()
+
+
+def _load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(path, value):
+    fd, tmp = tempfile.mkstemp(dir=TOKEN_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f)
+        os.replace(tmp, path)
+    finally:
+        _safe_unlink(tmp)
+
+
+def _key(url):
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
+def event(name, **metrics):
+    # Only controlled names and numeric metrics. Never export raw upstream errors or URLs.
+    record = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), pid=os.getpid(), event=name)
+    record.update({k:v for k,v in metrics.items() if isinstance(v, (int, float))})
+    try:
+        with _event_lock:
+            if os.path.isfile(EVENTS) and os.path.getsize(EVENTS) > 2_000_000:
+                os.replace(EVENTS, EVENTS + ".old")
+            with open(EVENTS, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+    except OSError:
+        pass
+
+
+def _checkpoint(url, pos, dur, state, retries):
+    if not dur or not (0 < pos <= dur):
+        return
+    try:
+        history = _load(HISTORY)
+        history.pop(_key(url), None)
+        history[_key(url)] = dict(pos=pos, dur=dur, state=state, retries=retries,
+                                  ts=time.time(), pid=os.getpid())
+        _save(HISTORY, dict(list(history.items())[-50:]))
+    except OSError:
+        event("checkpoint-write-error")
+
+
+def _same_track(ctrl, url):
+    try:
+        response = soap(ctrl, "GetPositionInfo", "<InstanceID>0</InstanceID>")
+        track = re.search(r"<TrackURI>(.*?)</TrackURI>", response)
+        return bool(track and html.unescape(track[1]) == url)
+    except Exception:
+        return False
+
+
 def log(msg):
+    msg = re.sub(r"(?i)(?:https?|hls)://\S+|(?:cookie|authorization|token)\s*[:=].*|[A-Za-z0-9_-]{28,}", "[redacted]", str(msg))
     try:
         print(f"[cast] {msg}", flush=True)
     except Exception:
@@ -176,7 +239,7 @@ def log(msg):
         # URLs, so don't leave it world-readable for other local users.
         fd = os.open(LOGFILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
-            f.write(f"{time.strftime('%H:%M:%S')} [{os.getpid()}] [{HELPER_VERSION}] {msg}\n")
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{os.getpid()}] [{HELPER_VERSION}] {msg}\n")
     except Exception:
         pass
 
@@ -793,7 +856,8 @@ def _ffmpeg_hls_cmd(ff, url, hdrs=(), start_at=-1.0):
     """Build an ffmpeg command that reads an HLS playlist (including disguised extensions
     like .jpg/.png and fMP4 segments) and remuxes directly to MPEG-TS on stdout."""
     cmd = [ff, "-v", "error", "-nostdin", "-f", "hls",
-           "-allowed_extensions", "ALL", "-extension_picky", "0"]
+           "-allowed_extensions", "ALL", "-extension_picky", "0",
+           "-seg_max_retry", "3", "-rw_timeout", "12000000"]
     ua = ""
     hdr_lines = []
     for k, v in _parse_hdr_pairs(hdrs).items():
@@ -1104,7 +1168,9 @@ def _didl(url, title, upnp_class, protocol_info, duration=0.0):
         f"<dc:title>{html.escape(title)}</dc:title>"
         f"<upnp:class>{upnp_class}</upnp:class>"
         f'<res protocolInfo="{protocol_info}"{dur_attr}>{html.escape(url)}</res>'
-        "</item></DIDL-Lite>"
+        + (f'<sec:CaptionInfoEx sec:type="srt">{html.escape(urllib.parse.urljoin(url, "/captions.srt"))}</sec:CaptionInfoEx>'
+           if _caption else "")
+        + "</item></DIDL-Lite>"
     )
 
 
@@ -1282,6 +1348,8 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
 
         def _send_live_headers(self, seek_sec=0.0):
             self.send_response(200)
+            if _caption:
+                self.send_header("CaptionInfo.sec", urllib.parse.urljoin(self.server.caption_base, "/captions.srt"))
             self.send_header("Content-Type", MIME)
             self.send_header("transferMode.dlna.org", "Streaming")
             if is_vod and duration > 0:
@@ -1302,9 +1370,26 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
             # set on a real cast, so an empty tv refusing everyone is the safe default.
             return self.client_address[0] not in (tv, "127.0.0.1")
 
+        def _serve_caption(self):
+            if self.path.split("?")[0] != "/captions.srt":
+                return False
+            if not _caption:
+                self.send_error(404)
+                return True
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-subrip")
+            self.send_header("Content-Length", str(len(_caption)))
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(_caption)
+                event("caption-request")
+            return True
+
         def do_HEAD(self):
             if self._foreign():
                 self.send_error(403)
+                return
+            if self._serve_caption():
                 return
             tsr = _parse_time_seek(self.headers.get("TimeSeekRange.dlna.org", ""))
             self._send_live_headers(seek_sec=tsr or 0.0)
@@ -1314,6 +1399,8 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                 log(f"proxy: refused {self.client_address[0]} (not the cast target {tv})")
                 self.send_error(403)
                 return
+            if self._serve_caption():
+                return
             tsr_raw = self.headers.get("TimeSeekRange.dlna.org", "")
             tsr = _parse_time_seek(tsr_raw)
             seek_sec = max(0.0, min(tsr, max(0.0, duration - 1.0))) if (tsr is not None and duration > 0) else 0.0
@@ -1321,6 +1408,10 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                 + (f"(VOD seek={seek_sec:.1f}s/{duration:.0f}s{(' hdr=' + tsr_raw) if tsr_raw else ''})"
                    if (is_vod and duration > 0) else f"(continuous live, hold={_hold():.0f}s)"))
             self._send_live_headers(seek_sec=seek_sec)
+            stream_id = time.monotonic_ns()
+            _PUSH.update(stream=stream_id, last=time.monotonic(), failed=False, closed=0,
+                         sent=0, media=0.0, queued=0, since=time.monotonic())
+            event("stream-open", seek=seek_sec, duration=duration)
             # DLNA-faithful robustness, in two parts:
             #  (1) ONE HTTP response kept open indefinitely; a READER thread RESPAWNS streamlink
             #      across its restarts instead of ending the response when the source hiccups.
@@ -1386,8 +1477,8 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                                         state["reader_bytes"] -= len(Q.popleft()[1])
                             seg += len(chunk)
                             pace.feed(chunk)
-                            _PUSH["media"] = pace.media
-                            _PUSH["queued"] = state["reader_bytes"]
+                            if _PUSH.get("stream") == stream_id:
+                                _PUSH.update(media=pace.media, queued=state["reader_bytes"], last=time.monotonic())
                             # Media delivered against time passed. Once a minute the run's pace
                             # is logged, and a source more than 6s behind the clock is named as
                             # starving the player: nothing here can make it deliver faster, and a
@@ -1406,6 +1497,25 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                                     log(f"proxy: the source is starving the player: {pace.media:.0f}s of "
                                         f"media in {_ran:.0f}s ({seg * 8 / _ran / 1e6:.1f} Mbit/s)")
                     finally:
+                        if direct_cmd_fn:
+                            code = sl.poll()
+                            if code is None and not done.is_set():
+                                try:
+                                    code = sl.wait(timeout=0.25)
+                                except subprocess.TimeoutExpired:
+                                    pass
+                            try:
+                                errf.seek(max(0, os.fstat(errf.fileno()).st_size - 8192))
+                                errors = errf.read(8192)
+                                status = re.findall(rb"HTTP (?:error )?([45]\d\d)", errors)
+                                event("reader-cancelled" if done.is_set() else "ffmpeg-exit",
+                                      code=code, bytes=seg, http=int(status[-1]) if status else 0,
+                                      timeout=b"timed out" in errors.lower(),
+                                      errors=len(errors.splitlines()))
+                            except OSError:
+                                pass
+                            if code and not done.is_set() and _PUSH.get("stream") == stream_id:
+                                _PUSH["failed"] = True
                         for proc in (sl, ff):
                             if proc is None:
                                 continue
@@ -1443,7 +1553,7 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                         log("proxy: VOD stream reached EOF")
                         break
                     duds = duds + 1 if seg < 100000 else 0
-                    if duds >= 40:            # source dead for a long stretch -> stop
+                    if duds >= (3 if direct_cmd_fn else 40):            # source dead for a long stretch -> stop
                         log("proxy: source not delivering; ending stream")
                         break
                     time.sleep(0.25 if duds else 0.05)    # brief pause, then respawn at live edge
@@ -1458,7 +1568,6 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
             # "arrived >= hold ago" cutoff keeps advancing through the reserve already in Q, so the
             # server KEEPS FEEDING the receiver and it never underruns for stalls shorter than hold.
             # No receiver-side seeking needed (that fought mpegts and caused reload storms).
-            _PUSH.update(sent=0, media=0.0, queued=0, since=time.monotonic())
             _told = time.monotonic()
             try:
                 while True:
@@ -1475,7 +1584,8 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                         for c in out:
                             self.wfile.write(c)
                             state["grand"] += len(c)
-                        _PUSH["sent"] = state["grand"]
+                        if _PUSH.get("stream") == stream_id:
+                            _PUSH.update(sent=state["grand"], queued=state["reader_bytes"])
                     if time.monotonic() - _told >= 60:
                         # What the television has taken against what the source delivered: a
                         # queue that grows is a television that is not keeping up.
@@ -1484,12 +1594,14 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                         log(f"proxy: television took {state['grand'] // 1024}KB in {_el:.0f}s "
                             f"({state['grand'] * 8 / max(1.0, _el) / 1e6:.1f} Mbit/s); source delivered "
                             f"{_PUSH['media']:.0f}s of media; {state['reader_bytes'] // 1024}KB waiting")
-                    elif done.is_set():
+                    elif done.is_set() and not Q:
                         break                 # source dead and reserve drained
                     else:
                         time.sleep(0.03)      # nothing aged past the hold window yet
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                pass                          # the receiver/TV closed the connection
+            except OSError as exc:
+                event("receiver-closed", errno=exc.errno, sent=state["grand"], queued=state["reader_bytes"])
+                if _PUSH.get("stream") == stream_id:
+                    _PUSH["closed"] = time.monotonic()
             finally:
                 done.set()                    # stop the reader
             log(f"proxy: stream ended (sent {state['grand']} bytes over {state['gen']} streamlink runs)")
@@ -2772,28 +2884,6 @@ def cast_quit(host, port, uuid, model, name):
         log(f"cast quit failed: {type(e).__name__}: {str(e)[:80]}")
 
 
-def _check_latest_version():
-    """Best-effort background check of the published version manifest, so /ping can tell the extension
-    whether a newer helper exists and the minimum extension that helper needs. Never raises; a failed
-    or missing check leaves the cache empty and the extension falls back to its own version compare."""
-    try:
-        req = urllib.request.Request(VERSION_URL, headers={"User-Agent": f"streaming-lan-cast/{HELPER_VERSION}"})
-        with urllib.request.urlopen(req, timeout=8) as r:
-            data = json.loads(r.read(4096).decode("utf-8", "replace"))
-        latest = str(data.get("helper", "")).strip()
-        if re.match(r"^\d+\.\d+", latest):
-            _UPDATE["latest"] = latest
-            _UPDATE["min_ext"] = str(data.get("min_extension", "") or "").strip()
-    except Exception:
-        pass
-
-
-def _update_check_loop():
-    while True:
-        _check_latest_version()
-        time.sleep(6 * 3600)
-
-
 def _refresh_ytdlp():
     """Upgrade the pip-managed yt-dlp, at most once a week. YouTube stops honouring the urls an
     out-of-date yt-dlp resolves: its CDN serves the first stretch of a VOD and then refuses every
@@ -3057,7 +3147,28 @@ def serve_control(port):
                 return
             body = self.rfile.read(length).decode("utf-8", "replace") if length > 0 else ""
             q = urllib.parse.parse_qs(body)
-            if u.path == "/cast":
+            if u.path == "/recovery":
+                try:
+                    if "auto" in q:
+                        _save(PREFS, {"auto": q["auto"][0] == "1"})
+                    if "clear" in q:
+                        _save(HISTORY, {})
+                    entry = _load(HISTORY).get(_key(q.get("url", [""])[0]), {})
+                    result = dict(ok=True, progress=entry, auto=_load(PREFS).get("auto", True),
+                                  active=bool(entry and entry["pid"] == _read_pidfile() and proxy_alive()))
+                    if "events" in q or "recent" in q:
+                        result["events"] = []
+                        if os.path.isfile(EVENTS):
+                            with open(EVENTS, encoding="utf-8") as f:
+                                if "events" not in q:
+                                    f.seek(max(0, os.path.getsize(EVENTS)-4096))
+                                    if f.tell():
+                                        f.readline()
+                                result["events"] = [json.loads(line) for line in f if line.endswith("\n")][-2000:]
+                    self._json(result)
+                except (OSError, ValueError):
+                    self._json({"ok": False, "error": "Recovery storage unavailable"})
+            elif u.path == "/cast":
                 self._cast(q)
             elif u.path == "/qualities":       # POST so the page's Cookie (for reading its ladder) stays out of the URL
                 self._qualities(q)
@@ -3270,6 +3381,12 @@ def serve_control(port):
                 if proxy_alive() and time.time() >= stopping["until"]:   # re-check atomically
                     already = {k: state[k] for k in _CAST_SNAP_FIELDS}
                 else:
+                    _safe_unlink(CAPTIONS)
+                    caption = q.get("caption", [""])[0]
+                    if caption and kind == "dlna" and "--proxy" in extra:
+                        with open(CAPTIONS, "wb") as file:
+                            file.write(caption.encode("utf-8"))
+                        extra.append("--captions")
                     stopping["until"] = 0  # a fresh cast cancels any pending stop-suppression
                     _safe_unlink(PROXY_ERR_FILE)         # clear a stale expired-source flag from a prior cast
                     _safe_unlink(PROXY_NOLIVE_FILE)      # and a stale "no live edge" marker
@@ -3475,6 +3592,11 @@ def serve_control(port):
             state["epoch"] = epoch["n"]
             grace["until"] = time.time() + 10        # tolerate the brief proxy gap during relaunch
             save_cast_state(state, grace["until"])
+            if k2 == "dlna" and proxy_alive():
+                try:
+                    soap(c2.get("control_url") or _dlna_control_for(d2), "Stop", "<InstanceID>0</InstanceID>")
+                except Exception:
+                    event("replacement-stop-failed")
             relaunch_current(u2, d2, state["quality"], m2, h2, k2, c2, t2)
             return {"ok": True, "casting": True}
 
@@ -3489,6 +3611,8 @@ def serve_control(port):
             self._json(resp)
 
         def _stop(self, q):
+            event("manual-stop")
+            _safe_unlink(CAPTIONS)
             _safe_unlink(PROXY_ERR_FILE)   # the cast is over: clear any expired-source flag so /status stops reporting it
             _safe_unlink(PROXY_ENDED_FILE) # manual stop must never trigger auto-play next episode
             with _state_lock:
@@ -3599,10 +3723,6 @@ def serve_control(port):
                 elif time.time() >= _auto_seek["until"]:
                     _auto_seek["done"] = True
             resp = {"ok": True, "pong": True, "version": HELPER_VERSION}
-            if _UPDATE["latest"]:
-                resp["latest"] = _UPDATE["latest"]
-                if _UPDATE["min_ext"]:
-                    resp["min_ext"] = _UPDATE["min_ext"]
             self._json(resp)
 
         def _dlna_ctrl_url(self):
@@ -3655,7 +3775,12 @@ def serve_control(port):
             })
 
         def _tv_control(self, q):
+            if "pid" in q and q["pid"][0] != str(_read_pidfile()):
+                self._json({"ok": False, "error": "Cast changed"})
+                return
             act = (q.get("action", [""])[0]).strip().lower()
+            if act in ("pause", "play", "toggle", "seek", "skip", "volume", "mute"):
+                event("command-" + act)
             if act == "clear_ended":
                 _safe_unlink(PROXY_ENDED_FILE)
                 self._json({"ok": True})
@@ -3755,7 +3880,7 @@ def serve_control(port):
             time.sleep(25)
     threading.Thread(target=_dev_loop, daemon=True).start()
 
-    threading.Thread(target=_update_check_loop, daemon=True).start()   # keeps /ping's latest/min_ext fresh
+    # Custom releases are paired with the unpacked extension.
     threading.Thread(target=_refresh_ytdlp_loop, daemon=True).start()  # keeps YouTube resolves working
     httpd = ThreadingHTTPServer(("127.0.0.1", port), CtrlHandler)
     log(f"control server on http://127.0.0.1:{port}  (/cast?url=  /stop  /ping  /devices)")
@@ -6780,6 +6905,14 @@ def run_proxy(args):
         kill_previous_proxy()  # standalone re-run resyncs to live edge (control server does this itself)
     _arm_pidfile_cleanup()
     ip = lan_ip(args.tv)
+    global _caption
+    if args.captions:
+        try:
+            with open(CAPTIONS, "rb") as file:
+                _caption = file.read(262144)
+        except OSError:
+            event("caption-read-failed")
+        _safe_unlink(CAPTIONS)
     local_url = f"http://{ip}:{args.port}/live.ts"
     sl_flags = ["--hls-live-edge", str(args.live_edge),
                 "--hls-segment-stream-data",
@@ -6820,6 +6953,7 @@ def run_proxy(args):
     httpd = ThreadingHTTPServer((ip, args.port), make_handler(target, args.quality, sl_flags, extra_sl, tv=args.tv,
                                                               remux=_remux or "", direct_cmd_fn=direct_cmd_fn,
                                                               is_vod=src_vod, duration=vod_dur))
+    httpd.caption_base = local_url
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log(f"live HTTP server at {local_url} (live-edge={args.live_edge}, quality={args.quality}"
         + (f", ffmpeg HLS->mpegts VOD dur={vod_dur:.0f}s" if (direct_cmd_fn and vod_dur > 0)
@@ -6838,8 +6972,10 @@ def run_proxy(args):
         log(f"keeping the computer awake ({_held})" if _held
             else "could not ask the system to stay awake; it may sleep during the cast")
     played, gone, retries = False, 0, 0
-    played_at = 0.0
-    max_pos = 0.0
+    last_pos = 0.0
+    last_active = ""
+    loss = False
+    event("cast-start", duration=vod_dur)
     DLNA_MAX_RETRIES = 3
     ctl_mtime = 0.0
     pending_seek = float(args.start_at) if (vod_dur > 0 and getattr(args, "start_at", -1.0) >= 1.0) else None
@@ -6864,48 +7000,72 @@ def run_proxy(args):
                 continue
             st = transport_state(control_url)
             if st in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK"):
-                if not played:
-                    played_at = time.monotonic()
-                played, gone, retries = True, 0, 0   # TV is active (playing, buffering, or paused)
-                if vod_dur > 30 and st == "PLAYING" and tick % 5 == 0:
-                    _pi = _tv_position_info(control_url)
-                    if _pi["pos"] > max_pos:
-                        max_pos = _pi["pos"]
-            elif played and tick % 5 == 0:
-                gone += 1                        # not playing after it started
-                if gone >= 3:  # ~6s
-                    if st in ("STOPPED", "NO_MEDIA"):
-                        _el = time.monotonic() - _PUSH["since"] if _PUSH["since"] else 0.0
-                        log("TV stopped externally; shutting down proxy"    # clean stop -> user stopped
-                            + (f" (it took {_PUSH['sent'] // 1024}KB in {_el:.0f}s; the source had delivered "
-                               f"{_PUSH['media']:.0f}s of media; {_PUSH['queued'] // 1024}KB were waiting)"
-                               if _PUSH["since"] else ""))
-                        if vod_dur > 30 and max_pos >= vod_dur - 25:
-                            try:
-                                with open(PROXY_ENDED_FILE, "w", encoding="utf-8") as _ef:
-                                    json.dump({"url": args.url, "ts": time.time(), "dur": vod_dur, "pos": max_pos}, _ef)
-                                log(f"dlna: VOD episode ended naturally ({max_pos:.0f}s/{vod_dur:.0f}s)")
-                            except OSError:
-                                pass
-                        break
-                    # st unreadable/error -> renderer briefly unreachable (a connection blip, not a
-                    # deliberate stop) -> re-push a few times before giving up, so it recovers.
-                    if retries >= DLNA_MAX_RETRIES:
-                        log(f"DLNA: renderer unreachable after {DLNA_MAX_RETRIES} retries; shutting down")
-                        break
-                    retries += 1; gone = 0
-                    log(f"DLNA: renderer unreachable (re-push retry {retries}/{DLNA_MAX_RETRIES})")
+                played, gone = True, 0
+                if st != "TRANSITIONING":
+                    last_active = st
+                    loss = False
+                if vod_dur and tick % 5 == 0:
+                    pos = _tv_position_info(control_url)["pos"]
+                    if 0 < pos <= vod_dur and st != "TRANSITIONING":
+                        last_pos = pos
+                        _checkpoint(args.url, pos, vod_dur, st, retries)
+                    event(st, pos=pos, duration=vod_dur, sent=_PUSH["sent"], queued=_PUSH["queued"],
+                          media=round(_PUSH["media"], 1), idle=round(time.monotonic()-_PUSH.get("last",time.monotonic()),1))
+            elif tick % 5 == 0:
+                gone += 1
+                stopped = st in ("STOPPED", "NO_MEDIA", "NO_MEDIA_PRESENT")
+                loss |= not stopped
+                event("tv-stopped" if stopped else "tv-unreachable", pos=last_pos, polls=gone,
+                      idle=round(time.monotonic()-_PUSH.get("last",time.monotonic()),1),
+                      queued=_PUSH["queued"], source_error=bool(_PUSH.get("failed")))
+                if gone < (3 if played else 10):
+                    continue
+                if stopped and last_active == "PLAYING" and vod_dur > 30 and last_pos >= vod_dur - 8:
+                    event("completed", pos=last_pos)
                     try:
-                        set_and_play(control_url, local_url, args.title or f"LIVE: {args.url}", duration=vod_dur)
-                    except Exception:
+                        with open(PROXY_ENDED_FILE, "w", encoding="utf-8") as f:
+                            json.dump({"url": args.url, "ts": time.time(), "dur": vod_dur, "pos": last_pos}, f)
+                    except OSError:
                         pass
-            if pending_seek is not None and played and (st == "PLAYING" or time.monotonic() - played_at >= 2.0):
+                    break
+                # A stop alone may be the TV remote. Require evidence preceding the close.
+                starved = (_PUSH.get("closed", 0) - _PUSH.get("last", 0) > 4
+                           and _PUSH["queued"] < 1024 * 1024)
+                fault = loss or starved or _PUSH.get("failed")
+                if (not played or retries >= DLNA_MAX_RETRIES or not _load(PREFS).get("auto", True)
+                        or last_active == "PAUSED_PLAYBACK" or not fault):
+                    event("session-ended", pos=last_pos, retries=retries, fault=bool(fault), starved=starved, loss=loss)
+                    break
+                if not stopped:
+                    # Wait for the TV to return. Never replace a different app or track.
+                    if gone >= 12:
+                        event("unreachable-timeout")
+                        break
+                    continue
+                if not _same_track(control_url, local_url):
+                    event("unconfirmed-track")
+                    break
+                retries += 1
+                event("reconnecting", attempt=retries, pos=last_pos, starved=starved, loss=loss)
+                time.sleep(2 ** (retries-1))
+                if (transport_state(control_url) != st or not _same_track(control_url, local_url)
+                        or not _load(PREFS).get("auto", True)):
+                    break
+                gone = 0
+                try:
+                    set_and_play(control_url, local_url, args.title or "Video", duration=vod_dur)
+                    pending_seek = max(0, last_pos - 3) if last_pos > 3 else None
+                except Exception:
+                    event("reconnect-failed")
+                continue
+            if pending_seek is not None and played and st in ("PLAYING", "PAUSED_PLAYBACK"):
                 _s = int(round(pending_seek))
                 _hms = f"{_s // 3600}:{(_s % 3600) // 60:02d}:{_s % 60:02d}"
                 pending_seek = None
                 try:
                     soap(control_url, "Seek",
                          f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{_hms}</Target>")
+                    event("seek-sent", pos=_s)
                     log(f"dlna: Seek REL_TIME -> {_hms}")
                 except Exception as _se:
                     log(f"dlna: Seek REL_TIME -> {_hms} failed ({type(_se).__name__}: {_se})")
@@ -6938,6 +7098,7 @@ def main():
     ap.add_argument("--tv", default=DEFAULT_TV, help="DLNA renderer IP (the extension sets this per device)")
     ap.add_argument("--dlna-control", default="", help=argparse.SUPPRESS)   # the renderer's AVTransport control url, as discovered
     ap.add_argument("--quality", default="best", help="streamlink quality (best, 720p60, ...)")
+    ap.add_argument("--captions", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--proxy", action="store_true", help="serve as MPEG-TS via our live HTTP server")
     ap.add_argument("--port", type=int, default=8088, help="local proxy port")
     ap.add_argument("--live-edge", type=int, default=2, help="HLS segments behind live edge (1=lowest latency, default 2)")
