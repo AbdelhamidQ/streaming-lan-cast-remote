@@ -1,0 +1,17 @@
+[Unit]
+Description=LAN Cast Remote
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/.t3/projects/streaming-lan-cast-remote
+EnvironmentFile=%h/.streaming-lan-cast/server.env
+Environment=PATH=%h/.t3/projects/streaming-lan-cast-remote/.venv/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.t3/projects/streaming-lan-cast-remote/.venv/bin/python helper/streaming-lan-cast-helper.py --serve
+Restart=on-failure
+RestartSec=4
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

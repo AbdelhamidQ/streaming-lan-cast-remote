@@ -680,7 +680,12 @@ _dev_scanned = False
 
 def _refresh_devices():
     global _dev_cache, _dev_scanned
-    devs = discover_all_devices()
+    pinned = os.environ.get("SLC_RENDERER_URL")
+    if pinned:
+        renderer = _parse_dlna_device(pinned)
+        devs = [renderer] if renderer and renderer["id"] == os.environ.get("SLC_RENDERER_ID", renderer["id"]) else []
+    else:
+        devs = discover_all_devices()
     with _dev_lock:
         _dev_cache = devs
         _dev_scanned = True
@@ -929,7 +934,7 @@ def _dash_tracks(text, quality):
 
 def _dash_encoder(ff):
     # Test the actual driver, not just whether the binary lists a QSV encoder.
-    for encoder in (["h264_qsv"] if IS_WIN else []) + ["libx264", "libopenh264"]:
+    for encoder in (["h264_qsv"] if IS_WIN or sys.platform.startswith("linux") else []) + ["libx264", "libopenh264"]:
         try:
             test = subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "color=s=320x240",
                                    "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"],
@@ -3319,7 +3324,8 @@ def serve_control(port):
             # loopback server, so only accept a loopback Host. The token is still the primary
             # gate; this rejects the rebinding class before dispatch. Port is ignored.
             host = self.headers.get("Host", "").split(":")[0]
-            if host not in ("127.0.0.1", "localhost"):
+            remote = os.environ.get("SLC_SERVE_HOST", "")
+            if host not in ("127.0.0.1", "localhost") and not (remote and host == remote):
                 self._json({"ok": False, "error": "forbidden"}, 403)
                 return False
             return True
@@ -3398,6 +3404,10 @@ def serve_control(port):
         def _cast(self, q):
             url = (q.get("url", [""])[0]).strip()
             device = (q.get("device", [""])[0]).strip()   # chosen TV host/IP
+            pinned = os.environ.get("SLC_RENDERER_URL")
+            if pinned and (device != urllib.parse.urlparse(pinned).hostname or not peek_device_by_host(device, "dlna")):
+                self._json({"ok": False, "error": "Configured TV is unavailable. Check its network address."})
+                return
             name = (q.get("name", [""])[0]).strip()        # friendly name (for status)
             title = (q.get("title", [""])[0]).strip()      # stream title (for status)
             quality = _safe_quality(q.get("quality", [""])[0])
