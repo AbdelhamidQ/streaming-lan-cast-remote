@@ -1,0 +1,56 @@
+:root {
+  --bg:#10151d; --card:#19212d; --ghost:#253141; --border:#303e50;
+  --fg:#ebf1fa; --muted:#a9b8cb; --accent:#76e3ca; --accent-fg:#0e2823;
+  --sel-bg:#15312e; --sel-border:#48bfa6; --warn:#ffaf94; --ink:#76e3ca;
+}
+:root[data-theme="light"] {
+  --bg:#f4f7fa; --card:white; --ghost:#e6edf3; --border:#d5dfe8;
+  --accent:#087866; --accent-fg:white; --muted:#536379; --warn:#ad341f; --ink:#087866;
+}
+@media (prefers-color-scheme:light) {
+  :root:not([data-theme]) {
+    --bg:#f4f7fa; --card:white; --ghost:#e6edf3; --border:#d5dfe8;
+    --accent:#087866; --accent-fg:white; --muted:#536379; --warn:#ad341f; --ink:#087866;
+  }
+}
+body { width:352px; padding:14px; }
+h1 { font-size:17px; letter-spacing:-.4px; gap:9px }
+h1 svg, #status, #tvStateLbl { color:var(--ink) }
+.bar { margin-bottom:14px }
+button, input, select { font-family:inherit }
+button { transition:filter .15s,background .15s; border-radius:9px }
+button:not(:disabled):hover { filter:brightness(1.09) }
+label.dev { background:var(--card); padding:12px 10px; border-radius:12px }
+label.dev input { accent-color:var(--ink) }
+label.dev .model { text-overflow:ellipsis; overflow:hidden; max-width:110px }
+#status { margin:0 0 12px; font-size:12px }
+#castBtn { min-height:42px; font-size:14px }
+#resumeSaved { background:var(--sel-bg); color:var(--ink); border:1px solid var(--sel-border) }
+.casting-box .name { font-size:16px; letter-spacing:-.2px }
+.casting-box .to { text-transform:uppercase; font-weight:650; letter-spacing:1.2px; font-size:10px }
+.remote-card { margin-top:10px; box-shadow:0 3px 12px #00000008 }
+.skip-row .intro { flex:1.45 }
+.vol-row input { min-width:0 }
+#journey { margin-bottom:14px; padding:11px 12px; border-radius:13px; background:var(--card); border:1px solid var(--border) }
+#journeyHead { display:flex; align-items:center; gap:9px; width:100%; text-align:left; color:var(--fg); background:none; padding:0; font-size:13px }
+#elapsed { margin-left:auto; color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; font-weight:500 }
+#journeyHead[aria-expanded=true] .chev { transform:rotate(180deg) }
+.signal { width:8px; height:8px; border-radius:50%; background:var(--ink); box-shadow:0 0 0 4px var(--sel-bg); margin-left:3px }
+#journey[data-state=error] { --ink:var(--warn) }
+#journey[data-state=error] .signal { box-shadow:none }
+#steps { list-style:none; padding:0; margin:13px 0 8px; display:flex; gap:5px }
+#steps li { flex:1; border-top:3px solid var(--border); padding-top:5px; font-size:11px; color:var(--muted) }
+#steps .done { border-color:var(--accent) }
+#steps .now { border-color:var(--ink); color:var(--ink); font-weight:650 }
+#explain { font-size:12px; color:var(--muted); line-height:1.5 }
+#fixRow { margin-top:10px }
+@media (prefers-reduced-motion:no-preference) {
+  #journey[data-state=busy] .signal { animation:pulse 1.3s ease-in-out infinite alternate }
+  @keyframes pulse { to { opacity:.35 } }
+}
+#tvMuteBtn svg { vertical-align:middle }
+#tvMuteBtn[aria-pressed=true] .waves, #tvMuteBtn[aria-pressed=false] .silent { display:none }
+#tvPlayPause::before { content:""; display:inline-block; width:4px; height:10px; border-inline:3px solid currentColor; margin-right:7px; vertical-align:-1px }
+#tvPlayPause[data-paused=true]::before { width:0; height:0; border:6px solid transparent; border-right:0; border-left:9px solid currentColor }
+#lidHelp { margin-top:10px; padding-top:6px }
+#lidHelp small { margin-top:0; line-height:1.55 }

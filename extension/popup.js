@@ -167,7 +167,7 @@ function setLive(on) { $("title").classList.toggle("live", on); }
 function setSpin(on) { $("spin").classList.toggle("on", on); }
 function setQSpin(on) { $("castQSpin").classList.toggle("on", on); }
 function setPickQSpin(on) { const e = $("qSpin"); if (e) e.classList.toggle("on", on); }   // picker-view quality trigger
-function castEnabled() { $("castBtn").disabled = !selectedId; }
+function castEnabled() { $("castBtn").disabled = submitting || !selectedId; }
 async function activeTab() {
   const [tb] = await browser.tabs.query({ active: true, currentWindow: true });
   return tb || {};
@@ -180,6 +180,7 @@ async function init() {
   checkHelperVersion(ping);
   let status = {};
   try { status = await call("/status"); } catch {}
+  reflectCast(status);
   if (status.casting) {
     showCasting(status.name || status.device || "", whatOf(status), status.url, status.quality);
     refreshPosition();                 // the point on offer, before the first status tick
@@ -189,7 +190,7 @@ async function init() {
 
 function checkHelperVersion(ping) {
   $("helperOld").hidden = true;
-  if (!/^0\.5\.17\.[12]$/.test(ping.version)) {
+  if (!/^0\.5\.17\.[123]$/.test(ping.version)) {
     notify("Remote and helper versions differ. Install the matching Remote helper.", "err");
   }
   setupRecovery().catch(() => notify("Recovery controls unavailable", "err"));
@@ -199,8 +200,15 @@ function stopAll() { stopScan(); stopStatusPoll(); }
 function startStatusPoll() {
   stopStatusPoll();
   statusTimer = setInterval(async () => {
-    let s; try { s = await call("/status"); } catch { return; }
+    let s;
+    try { s = await call("/status",{timeoutMs:1400}); }
+    catch {
+      if (!$("castingView").hidden) stage(1,"Helper unavailable","Waiting for the local helper to respond…");
+      return;
+    }
+    reflectCast(s);
     const inCasting = !$("castingView").hidden;
+    if (submitting) return;
     // The casting stream's source failed (a signed url expired / a 4xx): stop it and tell the user to
     // reload the page. suppressUntil bounds it to one notice per cast; gated on inCasting so a lingering
     // flag never disturbs the picker.
@@ -208,7 +216,7 @@ function startStatusPoll() {
       suppressUntil = Date.now() + RECAST_SUPPRESS_MS;
       try { await call("/stop"); } catch { notify("Could not stop playback. Check the helper.", "err"); return; }
       try { await browser.storage.session.remove("castQuals"); } catch {}
-      notify(t("errStreamExpired"), "err");
+      stage(1,"Stream expired","Reload the movie page, press Play and try again.","error");
       return showPicker();
     }
     // Two ways a cast can be moved through. One has a recording of the broadcast to switch onto and
@@ -288,6 +296,7 @@ function showCasting(name, what, url, quality) {
   $("castingTitle").textContent = what || "";
   populateCastQuality(url || "", quality || "best");
   view("casting");
+  pollTvInfo();
 }
 
 // ---- quality menu: a custom trigger + drill-down (resolution -> codec/range). A native <select>
@@ -505,6 +514,7 @@ async function showPicker() {
   refreshRecovery().catch(() => {});
   setLive(false);
   view("picker");
+  $("fixCast").hidden = false;
   qCtx.castQuality.url = ""; qCtx.castQuality.value = "best";   // reset casting-view menu tracking
   deviceMap.clear(); rowMap.clear(); $("devices").replaceChildren();
   selectedId = (await browser.storage.local.get("lastDevice")).lastDevice || null;
@@ -943,7 +953,110 @@ function syncCastLabel() {
                                            : tOr("castButton", "Cast this tab");
 }
 
+let submitting = false, began = 0, lastSession = null, dismissed = null;
+let phaseMode = "", expanded = null;
+function expandJourney(open) {
+  $("journeyBody").hidden = !open;
+  $("journeyHead").setAttribute("aria-expanded", String(open));
+}
+$("journeyHead").onclick = () => {
+  expanded = $("journeyBody").hidden;
+  expandJourney(expanded);
+};
+$("dismissCast").onclick = () => {
+  dismissed = lastSession;
+  $("journey").hidden = true;
+};
+$("fixCast").onclick = () => {
+  $("journey").hidden = true;
+  dismissed = lastSession;
+  castCurrentTab();
+};
+function stage(step, title, detail, mode="busy", metric="") {
+  const box = $("journey");
+  box.hidden = false;
+  box.dataset.state = mode;
+  $("phase").textContent = title;
+  $("explain").textContent = detail;
+  $("elapsed").textContent = metric || (mode === "busy" && began ? Math.max(0,Math.floor((Date.now()-began)/1000))+"s" : "");
+  [...$("steps").children].forEach((el,i) => el.className = i<step ? "done" : i===step ? "now" : "");
+  $("fixRow").hidden = mode !== "error";
+  $("fixCast").hidden = $("pickerView").hidden;
+  if (mode !== phaseMode) {
+    expanded = null;
+    expandJourney(mode !== "ready");
+  } else if (expanded === null) expandJourney(mode !== "ready");
+  phaseMode = mode;
+}
+function reflectCast(s) {
+  if (submitting || !s.session || dismissed === s.session) return;
+  if (lastSession !== s.session) {
+    lastSession = s.session;
+    began = s.started*1000;
+    phaseMode = "";
+  }
+  const events = s.events || [];
+  const has = name => events.some(e => e.event === name);
+  const last = events.at(-1) || {};
+  const frame = events.findLast(e => ["PLAYING","PAUSED_PLAYBACK"].includes(e.event));
+  const size = frame?.queued == null ? "" : (frame.queued/1048576).toFixed(1)+" MB buffered";
+  if (!s.casting) {
+    if ((Date.now()-began > 600000 && $("castingView").hidden) || has("completed")) {
+      $("journey").hidden = true;
+      return;
+    }
+    if (has("device-unavailable") || has("unreachable-timeout"))
+      return stage(2,"TV unreachable","Check that the TV is on and connected to the same network, then select it again.","error");
+    if ((!frame && has("source-empty")) || has("dash-start-failed") || s.perror)
+      return stage(1,"No video data","Refresh the video page and press Play to get a fresh stream, then retry.","error");
+    if (!frame) return stage(has("stream-open") ? 3 : 2,"Playback didn’t start",
+      has("stream-open") ? "The TV connected but never confirmed playback. Try a different quality or source." : "The TV never opened the stream. Check the TV connection and try again.","error");
+    return stage(3,"Playback stopped",frame.pos ? "Last TV position · "+fmtClock(frame.pos)+". Use Reconnect & resume on the original tab." : "The TV stopped. Check the player before retrying.","error");
+  }
+  if (["tv-unreachable","tv-position-timeout","tv-state-timeout","reconnecting","reconnect-failed","tv-stopped"].includes(last.event))
+    return stage(2,last.event==="reconnecting"?"Reconnecting · attempt "+last.attempt:"Waiting for TV",
+      frame?.pos ? "Last confirmed position · "+fmtClock(frame.pos) : "Checking the connection to your TV.");
+  if (s.casting && !s.events?.length && Date.now()-began > 12000) return stage(2,"Waiting for playback","Check the TV for a connection prompt.");
+  if (has("source-empty") && !frame) return stage(1,"No data yet","The source returned no video. Retrying…");
+  if (has("dash-start-failed") && !frame) return stage(1,"Video unavailable","Couldn’t prepare the video. Refresh the movie page and press Play.","error");
+  if (last.event==="seek-not-ready") return stage(3,"Jump failed","The new position didn’t load. Try again in a moment.","error");
+  if (last.event==="seek-sent") return stage(3,"Seeking to "+fmtClock(last.pos),"Waiting for the TV to confirm the new position.");
+  if (frame && !["TRANSITIONING","stream-open","receiver-closed"].includes(last.event)) {
+    const encoder = events.findLast(e=>e.event==="dash-encoder");
+    const detail = encoder?.hardware ? "Hardware video conversion · H.264" : "The TV confirmed playback.";
+    return stage(4,frame.event==="PLAYING"?"Playing on TV":"Paused on TV", detail,"ready",size);
+  }
+  if (has("stream-open")) return stage(3,"Starting playback","The TV opened the stream. Waiting for playback confirmation.");
+  if (has("tv-connect")) return stage(2,"Connecting to TV","Waiting for the TV to request video.");
+  if (has("dash-encoder")) return stage(1,"Buffering video","Preparing the first frames for the TV.");
+  if (has("source-check")) return stage(1,"Preparing video","Checking the format and choosing audio and video tracks.");
+  return stage(2,"Locating TV","Checking the selected device on your network.");
+}
+
 async function castCurrentTab() {
+  if (submitting) return;
+  if (!selectedId) return notify("Select a TV first.", "err");
+  submitting = true;
+  began = Date.now();
+  dismissed = lastSession;
+  phaseMode = "";
+  stage(0,"Finding video","Reading the player and detected sources in this tab.");
+  try {
+    await submitCast();
+  } catch {
+    stage(0,"Couldn’t read this tab","Open the movie page and press Play before casting.","error");
+  } finally {
+    submitting = false;
+    castEnabled();
+    $("fixCast").hidden = $("pickerView").hidden;
+    if (phaseMode === "busy" && !$("pickerView").hidden) {
+      stage(0,"Check the source",$("notice").textContent || "Select a TV and play the video before casting.","error");
+      $("notice").hidden = true;
+    }
+  }
+}
+
+async function submitCast() {
   if (!selectedId) return;
   const dev = deviceMap.get(selectedId) && deviceMap.get(selectedId).device;
   if (!dev) return;
@@ -1047,8 +1160,10 @@ async function castCurrentTab() {
       (pgNote ? `&pg=${encodeURIComponent(pgNote)}` : ``);
     if (body.length > 262144) throw new Error("Request too large. Try a smaller caption file.");
     castFrom = -1; castBehind = 0;      // consumed: a later plain cast opens on the live edge
+    stage(1,"Checking stream","The laptop is validating the video source and the selected quality.");
     const r = await call("/cast", { method: "POST", body });
     if (r.ok && !r.already) {
+      stage(1,"Starting the helper","Waiting for the first video data.");
       if (customStartInput) customStartInput.value = "";
       browser.runtime.sendMessage({
         cmd: "setCastCtx",
@@ -1060,13 +1175,15 @@ async function castCurrentTab() {
         qualities: supplied ? [] : (qCtx.quality.qualities || []) } }); } catch {}
       showCasting(r.name || dev.name, whatOf(r) || what, r.url || url, r.quality || quality);
     }
-    else { castEnabled(); notify(castFailMsg(r), "err"); }
+    else if (r.already) { dismissed = null; showCasting(r.name,whatOf(r),r.url,r.quality); }
+    else { stage(1,"Stream unavailable",castFailMsg(r),"error"); }
   } catch (e) {
-    castEnabled(); notify(e && e.unauthorized ? t("needTokenHint") : t("errNoHelper"), "err");
+    stage(1,"Couldn’t start cast",e.unauthorized ? t("needTokenHint") : e.message || t("errNoHelper"),"error");
   }
 }
 
 async function stopCast() {
+  dismissed = lastSession; $("journey").hidden = true;
   clearTimeout(jumpTimer); jumpTarget = null;
   try { await call("/stop"); } catch { notify("Could not stop playback. Check the helper.", "err"); return; }
   try { await browser.storage.session.remove("castQuals"); } catch {}   // the cached quality list is stale now
@@ -1246,14 +1363,15 @@ async function readTvInfo() {
     const isTrans = st === "TRANSITIONING";
     $("tvStateLbl").textContent = isPaused ? "Paused" : (isTrans ? "Loading..." : (st === "PLAYING" ? "Playing" : st || "TV"));
     if (jumpTarget !== null) $("tvStateLbl").textContent = "Seeking…";
-    $("tvPlayPause").textContent = isPaused ? "▶ Play" : "⏸ Pause";
+    $("tvPlayPause").dataset.paused = String(isPaused);
+    $("tvPlayPause").textContent = isPaused ? "Play" : "Pause";
 
     if (typeof info.volume === "number" && info.volume >= 0) {
       if (!tvVolDragging) {
         $("tvVolSlider").value = String(info.volume);
         $("tvVolVal").textContent = String(info.volume);
       }
-      $("tvMuteBtn").textContent = info.muted ? "🔇" : "🔊";
+      renderMute(info.muted);
     }
 
     // Update Tab Sync button with latest Chrome video position
@@ -1277,7 +1395,8 @@ $("tvPlayPause").addEventListener("click", async () => {
     const r = await tvCtrl({ action: "toggle" });
     if (r && r.ok) {
       const paused = r.state === "PAUSED_PLAYBACK";
-      $("tvPlayPause").textContent = paused ? "▶ Play" : "⏸ Pause";
+      $("tvPlayPause").dataset.paused = String(paused);
+      $("tvPlayPause").textContent = paused ? "Play" : "Pause";
       $("tvStateLbl").textContent = paused ? "Paused" : "Playing";
     }
   } catch { notify("Could not reach TV", "err"); }
@@ -1356,10 +1475,15 @@ $("tvVolSlider").addEventListener("change", () => {
   clearTimeout(tvVolDebounce);
   tvCtrl({ action: "volume", level: String(lvl) }).catch(() => {});
 });
+function renderMute(muted) {
+  $("tvMuteBtn").setAttribute("aria-pressed", String(muted));
+  $("tvMuteBtn").title = muted ? "Unmute TV" : "Mute TV";
+  $("tvMuteBtn").setAttribute("aria-label", $("tvMuteBtn").title);
+}
 $("tvMuteBtn").addEventListener("click", async () => {
   try {
     const r = await tvCtrl({ action: "mute", muted: "toggle" });
-    if (r && r.ok) $("tvMuteBtn").textContent = r.muted ? "🔇" : "🔊";
+    if (r && r.ok) renderMute(r.muted);
   } catch { notify("Mute failed", "err"); }
 });
 
@@ -1432,13 +1556,14 @@ async function refreshRecovery() {
   const last = events.at(-1);
   if (last) {
     const buffer = last.queued == null ? "" : " · " + (last.queued/1048576).toFixed(1) + " MB queued";
-    $("recoveryStatus").textContent += " Latest event · " + last.event + buffer;
+    $("recoveryStatus").textContent += " Latest event · " + last.event.toLowerCase().replace(/[-_]/g," ") + buffer;
   }
 }
 
 async function setupRecovery() {
   await refreshRecovery();
   $("recoveryPanel").hidden = false;
+  $("lidHelp").hidden = (await browser.runtime.getPlatformInfo()).os !== "win";
   $("syncMode").value = (await browser.storage.local.get("syncMode")).syncMode || "off";
   $("syncMode").onchange = () => browser.storage.local.set({syncMode:$("syncMode").value});
   $("autoRecover").onchange = () => recovery({auto:Number($("autoRecover").checked)}).catch(() => notify("Could not save setting", "err"));

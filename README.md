@@ -7,7 +7,11 @@ A modified, self-contained edition of [Streaming LAN Cast](https://github.com/fa
 
 ---
 
-## Playback and recovery · Remote 0.5.17.2
+## Playback and recovery · Remote 0.5.17.3
+
+The popup tracks source detection, preparation, TV connection and playback. Click the status bar to see details. After playback starts, the buffer reading shows data queued on the laptop. If the TV goes quiet, the popup shows the last confirmed position when available. A closed connection alone cannot distinguish a TV remote stop from an interruption.
+
+On Windows, **Playback & diagnostics → Cast with the lid closed** explains the optional plugged-in lid setting. Closing the lid can work while the laptop stays awake. Sleeping or shutting down the laptop stops the local relay.
 
 Static, unprotected DASH movies with a known duration now use the DLNA movie timeline. The helper prefers H.264 and AAC, and converts incompatible tracks such as VP9 and Opus when a supported encoder is available. Intel Quick Sync is preferred on Windows. Software fallback needs libx264 or libopenh264 and can increase CPU and battery use. The helper uses a bounded playback buffer and shares the opening packets between the Samsung probe and playback requests. A jump can take several seconds to prepare.
 

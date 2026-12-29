@@ -177,16 +177,27 @@
   #offset { height:auto; }
   #transportHint { margin-top:6px; }
   #notice { position:sticky; top:0; z-index:3; }
-</style>
+  </style>
+<link rel="stylesheet" href="remote.css">
 </head>
 <body>
   <div class="bar">
-    <h1 id="title"><span class="dot"></span> Streaming LAN Cast</h1>
+    <h1 id="title"><svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 10V6Q4 4 6 4H23Q25 4 25 6V20Q25 22 23 22H17"/><path d="M4 14Q13 14 13 23M4 18Q9 18 9 23M4 22L5 23"/></svg> LAN Cast <span class="dot"></span></h1>
     <button id="themeBtn" class="themebtn" title="" aria-label="theme"></button>
   </div>
 
+  <section id="journey" hidden>
+    <button id="journeyHead" aria-expanded="true" aria-controls="journeyBody">
+      <span class="signal"></span><span id="phase" role="status"></span><span id="elapsed"></span><span class="chev">⌄</span>
+    </button>
+    <div id="journeyBody">
+      <ol id="steps"><li>Source</li><li>Prepare</li><li>TV</li><li>Playback</li></ol>
+      <div id="explain"></div>
+      <div class="row" id="fixRow" hidden><button id="fixCast">Try again</button><button id="dismissCast" class="ghost">Dismiss</button></div>
+    </div>
+  </section>
   <div id="booting" class="center" style="padding:38px 4px"><span class="spin on"></span></div>
-  <div id="notice" class="notice" hidden></div>
+  <div id="notice" role="alert" class="notice" hidden></div>
 
   <div id="helperOld" class="notice" hidden>
     <div data-i18n="helperOutdated">A new helper version is available.</div>
@@ -219,6 +230,7 @@
       <span id="spin" class="spin"></span>
     </div>
     <div id="devices"></div>
+    <div id="status"></div>
     <div class="qrow">
       <span class="muted" data-i18n="qualityLabel">Quality</span>
       <button type="button" id="quality" class="qtrig" data-q="best"><span class="qtl" data-i18n="qualityBest">Best available</span><span class="qtc">▾</span></button>
@@ -257,7 +269,7 @@
         <span class="lbl" data-i18n="backLive">Live</span>
       </button>
     </div>
-    <div id="status"></div>
+
     <button id="enableDetect" class="linkbtn" data-i18n="enableDetect" hidden>Enable source detection</button>
   </div>
 
@@ -279,9 +291,9 @@
 
       <div id="transportHint" hidden></div>
       <div class="transport-row">
-        <button type="button" id="epPrevBtn" class="ghost" title="Previous Episode">⏮ Prev Ep</button>
-        <button type="button" id="tvPlayPause">⏸ Pause</button>
-        <button type="button" id="epNextBtn" class="ghost" title="Next Episode">Next Ep ⏭</button>
+        <button type="button" id="epPrevBtn" class="ghost" title="Previous Episode">Previous</button>
+        <button type="button" id="tvPlayPause">Pause</button>
+        <button type="button" id="epNextBtn" class="ghost" title="Next Episode">Next</button>
       </div>
 
       <div class="skip-row">
@@ -289,7 +301,7 @@
         <button type="button" class="ghost" data-skip="-10">-10s</button>
         <button type="button" class="ghost" data-skip="10">+10s</button>
         <button type="button" class="ghost" data-skip="30">+30s</button>
-        <button type="button" class="intro" data-skip="90" title="Skip Intro (+1m30s)">+1:30</button>
+        <button type="button" class="intro" data-skip="90" title="Skip Intro (+1m30s)">Intro +90</button>
       </div>
 
       <div class="jump-row">
@@ -299,7 +311,7 @@
       </div>
 
       <div class="vol-row">
-        <button type="button" id="tvMuteBtn" class="ghost" title="Mute / Unmute">🔊</button>
+        <button type="button" id="tvMuteBtn" class="ghost" title="Mute TV" aria-label="Mute TV" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M16 9q3 3 0 6M19 6q6 6 0 12"/><path class="silent" d="m16 9 6 6m0-6-6 6"/></svg></button>
         <input aria-label="TV volume" id="tvVolSlider" class="vol-slider" type="range" min="0" max="100" value="20" step="1">
         <span id="tvVolVal" class="vol-val">--</span>
       </div>
@@ -334,6 +346,10 @@
       <select id="syncMode"><option value="off">Off</option><option value="paused">Paused standby</option><option value="both">Two-way</option></select>
     </label>
     <small>Standby pauses the browser. Two-way keeps both playing and may use double bandwidth.</small>
+    <details id="lidHelp" hidden>
+      <summary>Cast with the lid closed</summary>
+      <small>In Windows, search for “Change what closing the lid does”. Set “When I close the lid” to “Do nothing” under Plugged in only, then save. Keep the laptop plugged in and ventilated. Restore Sleep when finished. This setting applies even outside casting.</small>
+    </details>
     <p id="recoveryStatus"></p>
     <div class="row"><button id="exportLog" class="ghost">Export events</button><button id="clearSaved" class="ghost">Clear history</button></div>
   </details>

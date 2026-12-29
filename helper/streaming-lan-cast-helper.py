@@ -71,7 +71,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 
-HELPER_VERSION = "0.5.17.2"  # paired Remote helper and extension release
+HELPER_VERSION = "0.5.17.3"  # paired Remote helper and extension release
 DEFAULT_URL = ""           # the extension passes the stream URL per cast
 DEFAULT_TV = ""            # the extension passes the chosen renderer's IP per cast
 DMR_PORT = 9197
@@ -198,6 +198,28 @@ def event(name, **metrics):
                 f.write(json.dumps(record) + "\n")
     except OSError:
         pass
+
+
+def _cast_events(pid):
+    """Bound popup reads and exclude other sessions, URLs and request headers."""
+    if not pid:
+        return []
+    try:
+        with open(EVENTS, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 16384))
+            if f.tell():
+                f.readline()
+            rows = [json.loads(line) for line in f if line.endswith(b"\n")]
+        result = []
+        for row in reversed(rows):
+            if row.get("pid") != pid:
+                continue
+            result.append(row)
+            if row["event"] == "proxy-start":
+                break
+        return result[::-1]
+    except (OSError, ValueError, KeyError):
+        return []
 
 
 def _checkpoint(url, pos, dur, state, retries):
@@ -1740,6 +1762,8 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                         log("proxy: VOD stream reached EOF")
                         break
                     duds = duds + 1 if seg < 100000 else 0
+                    if duds == 2:
+                        event("source-empty")
                     if duds >= (3 if direct_cmd_fn else 40):            # source dead for a long stretch -> stop
                         log("proxy: source not delivering; ending stream")
                         break
@@ -3227,12 +3251,15 @@ def serve_control(port):
             out.close()                  # child keeps its own dup; we don't need ours
         return proc
 
+    trace = {"pid": None, "start": 0.0}
+
     def _spawn_proxy(extra, headers):
         """Stop the current proxy and start a new one, recording its pid SYNCHRONOUSLY so
         proxy_alive() is true the instant the cast is registered (no startup teardown race)."""
         kill_previous_proxy()
         proc = launch(extra, headers)
         _write_pidfile(proc.pid)
+        trace.update(pid=proc.pid, start=time.time())
         return proc.pid
 
     def relaunch_current(u, d, qy, media, headers, kind="dlna", cast=None, title=""):
@@ -3798,6 +3825,7 @@ def serve_control(port):
             self._json(resp)
 
         def _stop(self, q):
+            trace.update(pid=None, start=0.0)
             event("manual-stop")
             _safe_unlink(CAPTIONS)
             _safe_unlink(PROXY_ERR_FILE)   # the cast is over: clear any expired-source flag so /status stops reporting it
@@ -3882,6 +3910,8 @@ def serve_control(port):
                 dvr_state["told"] = True
                 log("control: offering rewind to the popup (recording resolved)")
             self._json({"ok": True, "casting": alive, **snap,
+                        "session": trace["pid"], "started": trace["start"],
+                        "events": _cast_events(trace["pid"]),
                         **({"perror": perror} if perror else {}),
                         **({"dvr": True} if _dvr_on else {}),
                         **({"nolive": True} if (alive and _nolive) else {}),
@@ -7076,8 +7106,10 @@ def run_cast(args):
     os._exit(0)
 
 def run_proxy(args):
+    event("proxy-start")
     control_url = _dlna_control_for(args.tv, getattr(args, "dlna_control", ""))
     if not control_url:
+        event("device-unavailable")
         # Nothing to drive: the set is off, on another network, or serves its description somewhere
         # discovery did not find. The cast ends here with an error the popup picks up.
         log(f"dlna: {args.tv} serves no device description discovery can reach; is the TV on and on this network?")
@@ -7129,6 +7161,7 @@ def run_proxy(args):
     # For sniffed HLS VODs or disguised-extension HLS playlists (e.g. .jpg/.png + fMP4),
     # pull directly with ffmpeg and remux to MPEG-TS so DLNA TVs can decode them cleanly
     # and support pause + time-based seeking (TimeSeekRange.dlna.org).
+    event("source-check")
     _ff = _ffmpeg_bin()
     direct_cmd_fn = None
     vod_dur = 0.0
@@ -7178,7 +7211,14 @@ def run_proxy(args):
                 _sf.write("dash" if src_kind == "dash" else "vod")
         except OSError:
             pass
-    set_and_play(control_url, local_url, args.title or f"LIVE: {args.url}", duration=vod_dur)
+    event("tv-connect")
+    try:
+        set_and_play(control_url, local_url, args.title or f"LIVE: {args.url}", duration=vod_dur)
+    except Exception:
+        event("device-unavailable")
+        if httpd.dash_buffer:
+            httpd.dash_buffer.close()
+        raise
     log("pushed (live). Ctrl+C stops the server and playback.")
     if not getattr(args, "no_awake", False):
         _held = _keep_awake(f"Casting to {args.tv}")
@@ -7217,6 +7257,8 @@ def run_proxy(args):
                 if st != "TRANSITIONING":
                     last_active = st
                     loss = False
+                if not vod_dur and tick % 5 == 0:
+                    event(st, sent=_PUSH["sent"], queued=_PUSH["queued"])
                 if vod_dur and tick % 5 == 0:
                     pos = _tv_position_info(control_url)["pos"]
                     if 0 < pos <= vod_dur and st != "TRANSITIONING":

@@ -100,3 +100,17 @@ class Recovery(unittest.TestCase):
             output = io.BytesIO()
             buf.send(output,stream)
             self.assertEqual(output.getvalue(),b'x'*500000)
+
+    def test_progress_only_reports_current_proxy(self):
+        import os
+        h = self.h
+        h.event("completed")
+        h.event("proxy-start")
+        h.event("source-check")
+        h.event("stream-open", duration=90, url="private")
+        h.event("source-empty")
+        trace = h._cast_events(os.getpid())
+        self.assertEqual([x["event"] for x in trace],
+                         ["proxy-start","source-check","stream-open","source-empty"])
+        self.assertNotIn("url",trace[2])
+        self.assertEqual(h._cast_events(-1),[])
