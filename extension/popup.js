@@ -1926,7 +1926,8 @@ async function refreshSubtitles(manifests = false) {
   const previous = subtitleChoices[Number(menu.value)];
   const checked = casting ? [] : extraTracks();
   const detected = await browser.runtime.sendMessage({cmd:"getDetected",tabId:tab.id}).catch(() => null);
-  const items = await Subtitles.scan(tab.id);
+  const downloads = new Set(detected?.subtitles || []);
+  const items = await Subtitles.scan(tab.id, false, null, downloads);
   function add(item) {
     if (!items.some(t => t.src === item.src)) items.push(item);
   }
@@ -1940,12 +1941,14 @@ async function refreshSubtitles(manifests = false) {
     }));
     tracks.flat().forEach(add);
   }
-  for (const src of detected?.subtitles || []) {
+  for (const src of downloads) {
     const u = new URL(src);
     const lang = u.searchParams.get("lang") || u.searchParams.get("language");
     const filename = u.pathname.split("/").pop();
+    const provider = ["subtitles.vidy.st","dl.opensubtitles.org"].includes(u.hostname);
     const label = lang && /^[\w-]{2,16}$/.test(lang) ? lang :
-      (/^[\p{L}\d._ -]{1,48}\.(srt|vtt|ssa|ass)$/iu.test(filename) ? filename : "Download " + (items.length+1));
+      (/^[\p{L}\d._ -]{1,48}\.(srt|vtt|ssa|ass)$/iu.test(filename) ? filename :
+        (provider ? "OpenSubtitles " : "Download ") + (items.length+1));
     add({src,label});
   }
   if (gen !== subtitleScan) return;
@@ -1968,7 +1971,7 @@ async function refreshSubtitles(manifests = false) {
     $("applySubs").disabled = false;
   }
   items.forEach((t,i) => {
-    const source = t.frameId != null ? (t.loaded ? "loaded" : "player") : t.hls ? "playlist" : "file";
+    const source = t.movy ? "Movy" : t.frameId != null ? (t.loaded ? "loaded" : "player") : t.hls ? "playlist" : "file";
     const option = new Option(t.label + " · " + source,String(i));
     menu.add(option);
     if (casting) return;
@@ -1985,7 +1988,9 @@ async function refreshSubtitles(manifests = false) {
   });
   $("subStatus").textContent = menu.options.length > 1
     ? "Choose a track or add a UTF-8 SRT, VTT, ASS or SSA file."
-    : "Enable a language in the player, then scan again. You can also add a subtitle file.";
+    : /^https:\/\/(www\.)?movy\.sc\//i.test(tab.url)
+      ? "No Movy captions found. Switch subtitles off and back on in Movy, wait for a line to appear, then scan again."
+      : "Enable a language in the player, then scan again. You can also add a subtitle file.";
   updateSubtitleSummary();
 }
 
@@ -1996,7 +2001,9 @@ function extraTracks() {
 function updateSubtitleSummary() {
   const file = $("subtitleFile").files[0];
   const choice = subtitleChoices[Number($("tracks").value)];
-  $("subPick").textContent = file?.name || choice?.label || savedSubtitles?.tracks[selectedSavedTrack()]?.label || "Off";
+  const count = $("tracks").options.length - 1;
+  $("subPick").textContent = file?.name || choice?.label || savedSubtitles?.tracks[selectedSavedTrack()]?.label ||
+    (count ? "Off · " + count + " available" : "Off");
   $("clearSubFile").hidden = !file;
   $("subtitleSize").hidden = $("subtitleMode").value !== "burn" || $("subtitleMode").hidden;
   for (const box of $("extraTracks").querySelectorAll("input")) {

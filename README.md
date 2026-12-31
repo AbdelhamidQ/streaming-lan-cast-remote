@@ -7,7 +7,7 @@ A modified, self-contained edition of [Streaming LAN Cast](https://github.com/fa
 
 ---
 
-## Subtitles and phone editing · Remote 0.5.17.5
+## Subtitles and phone editing · Remote 0.5.17.6
 
 Update the helper, phone page and unpacked extension together. Restart the helper, reload the extension and refresh the phone page. The phone needs a connection to the paired helper even when the TV is off.
 
@@ -15,6 +15,8 @@ Update the helper, phone page and unpacked extension together. Restart the helpe
 2. Open **More tracks for the phone** to check extra languages for this video. **Always include loaded player tracks** also copies readable tracks from accessible videos in the tab on future casts. You can start with **Off** and choose a copied track later. Automatic episode navigation tries to match the preferred player label among tracks already loaded on the next page.
 3. In the paired phone remote, open **Subtitles** below the skip buttons. When only **Off** is listed, use **Add file** or send a track from the extension. Choose a language, **Off**, **Add file** or **New**. Negative delay shows text earlier and positive delay shows it later. Under **Edit lines**, find text or tap **At TV time**, change text and start/end seconds, and add or delete lines. Times are measured from the beginning of the video before the track delay. **Save SRT** downloads a copy including the delay.
 4. **Apply to TV** restarts playback and requests the current position. Seekable movies can take a few seconds to resume. Live and non-seekable sources can restart at the live edge or beginning. **Reload** discards your draft. If playback has stopped, **Save for resume** stores edits without contacting the TV. With no previous cast, use **Save SRT** before leaving the page.
+
+**Movy on desktop** — Enable a language in the movie player and wait for captions to appear. In the extension on that tab, open **Subtitles** and choose the language marked **Movy**. This reads the timed lines already loaded by the player. If the site changes its player, recent subtitle downloads can still appear as files or numbered **OpenSubtitles** options. Switch captions off and back on in Movy and use **Scan again** if needed.
 
 **Testing on a TV** — Start a short HLS or DASH movie and select **TV native**. Samsung DLNA gets a separate SRT file and Google Cast gets WebVTT. The phone can report **TV requested file** when the receiver fetches it. Only the screen can confirm that the TV actually displays the text. If the DLNA TV ignores the file, select **Burn into video** on the phone and apply. This requires an on-demand HLS or static DASH source, FFmpeg with libass, and an H.264 encoder. It re-encodes the video and can reduce resolution or change HDR and image quality. Test a seek, a delay change, and switching back to **Off**.
 

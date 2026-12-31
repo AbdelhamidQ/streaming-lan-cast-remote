@@ -72,7 +72,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 
-HELPER_VERSION = "0.5.17.5"  # paired Remote helper and extension release
+HELPER_VERSION = "0.5.17.6"  # paired Remote helper and extension release
 DEFAULT_URL = ""           # the extension passes the stream URL per cast
 DEFAULT_TV = ""            # the extension passes the chosen renderer's IP per cast
 DMR_PORT = 9197

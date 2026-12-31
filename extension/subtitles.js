@@ -4,13 +4,16 @@ const Subtitles = (() => {
   const maxBytes = 2 * 1024 * 1024;
   const bytes = text => new TextEncoder().encode(text).length;
 
+  // Movy's subtitle providers also serve plain text at extensionless URLs.
+  // Their search responses contain a list of results, not a timed track.
+  const filePattern = /\.(srt|vtt|ass|ssa)(?:[?#]|$)|^https:\/\/(?:subtitles\.vidy\.st|dl\.opensubtitles\.org)\/(?!search(?:[/?#]|$))[^?#/]/i;
   function isFile(url, type) {
-    return /\.(srt|vtt|ass|ssa)(?:[?#]|$)/i.test(url) ||
-      /^(text\/vtt|application\/(x-subrip|x-ssa|x-ass))(?:;|$)/i.test(type);
+    return filePattern.test(url) ||
+      /^(text\/(vtt|srt)|application\/(srt|x-subrip|x-ssa|x-ass))(?:;|$)/i.test(type);
   }
 
   // This function is serialized into the isolated world of each permitted frame.
-  async function frameTracks(wanted, read) {
+  async function frameTracks(wanted, read, pattern) {
     const found = [];
     let remaining = 1200000;
     for (const [i, video] of Array.from(document.querySelectorAll("video")).entries()) {
@@ -51,13 +54,88 @@ const Subtitles = (() => {
         }
       }
     }
-    return found;
+    // Recover downloads made before the extension was reloaded. These are
+    // choices only, never automatic uploads or part of "share loaded".
+    const files = [];
+    if (!read && typeof performance !== "undefined") {
+      const match = new RegExp(pattern, "i");
+      for (const {name,initiatorType} of performance.getEntriesByType("resource").reverse()) {
+        if (!["fetch","xmlhttprequest","track"].includes(initiatorType)) continue;
+        if (name.length <= 8192 && /^https?:/i.test(name) && match.test(name) && !files.includes(name)) files.push(name);
+        if (files.length === 24) break;
+      }
+    }
+    return {found,files,movy:typeof location !== "undefined" && /^(www\.)?movy\.sc$/.test(location.hostname)};
   }
 
-  async function scan(tabId, read = false, choice = null) {
+  // Movy's desktop player draws a .vp-cue overlay, even for full SRT files.
+  // Its caption component keeps the selected subtitle and a timed array in
+  // React hooks. Read only that component's data under the player, including
+  // between lines when the overlay element is absent. No page code is called.
+  function movyTrack(read) {
+    if (!/^(www\.)?movy\.sc$/.test(location.hostname)) return null;
+    const shell = document.getElementById("vp-shell");
+    if (!shell?.querySelector("video")) return null;
+    let node = shell[Object.keys(shell).find(k => k.startsWith("__reactFiber$"))];
+    if (!node) return null;
+    // React keeps both the previous and current trees on the same DOM node.
+    let root = node;
+    for (let depth = 0; root.return && depth < 300; depth++) root = root.return;
+    if (root.stateNode?.current === root.alternate && node.alternate) node = node.alternate;
+    const stack = [node.child];
+    for (let n = 0; stack.length && n < 3000; n++) {
+      const fiber = stack.pop();
+      if (!fiber) continue;
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+      let selected, entries;
+      let hook = fiber.memoizedState;
+      for (let j = 0; hook && j < 100; j++, hook = hook.next) {
+        const state = hook.memoizedState;
+        if (state?.subtitleSelected?.url && state.subtitleSettings) selected = state.subtitleSelected;
+        const rows = state?.deps?.[0] ?? state?.data;
+        if (Array.isArray(rows) && rows.length <= 15000 && typeof rows[0]?.from === "number" &&
+            typeof rows[0]?.to === "number" && typeof rows[0]?.text === "string") entries = rows;
+      }
+      if (!selected || !entries || typeof selected.url !== "string" || selected.url.length > 8192) continue;
+      const label = String(selected.language || selected.lang || "Movy captions").slice(0,80);
+      const item = {label,src:selected.url,loaded:true,movy:true};
+      if (!read) return item;
+      const cues = [];
+      let length = 0;
+      for (const row of entries) {
+        const start = Math.round(row.from), end = Math.round(row.to);
+        if (!(start >= 0 && end > start && end <= 360000000) || typeof row.text !== "string") continue;
+        const text = row.text.replace(/<br\s*\/?>/gi,"\n").replace(/<[^<>\n]{1,256}>/g,"").trim();
+        if (!text || text.length > 4096 || text.includes("\0")) continue;
+        length += text.length + 32;
+        if (length > 2097152) return null;
+        cues.push([start,end,text]);
+      }
+      return cues.length ? {...item,cues} : null;
+    }
+    return null;
+  }
+
+  async function scan(tabId, read = false, choice = null, downloads = new Set()) {
     const target = choice ? {tabId, frameIds:[choice.frameId]} : {tabId, allFrames:true};
-    const frames = await browser.scripting.executeScript({target, func:frameTracks, args:[choice,read]}).catch(() => []);
-    return frames.flatMap(({frameId,result}) => (result || []).map(t => ({...t,frameId})));
+    const frames = await browser.scripting.executeScript({target, func:frameTracks, args:[choice,read,filePattern.source]}).catch(() => []);
+    const tracks = [];
+    for (const {frameId,result} of frames) {
+      if (!result) continue;
+      result.files.forEach(url => downloads.add(url));
+      tracks.push(...result.found.map(t => ({...t,frameId})));
+      if (result.movy && (!choice || choice.movy)) {
+        const [page] = await browser.scripting.executeScript({
+          target:{tabId,frameIds:[frameId]},world:"MAIN",func:movyTrack,args:[read]
+        }).catch(() => []);
+        const t = page?.result;
+        if (t && typeof t.label === "string" && typeof t.src === "string" && (!read || Array.isArray(t.cues))) {
+          tracks.unshift({frameId,label:t.label,src:t.src,movy:true,loaded:true,...(read ? {cues:t.cues} : {})});
+        }
+      }
+    }
+    return tracks;
   }
 
   async function fetchText(url, limit = maxBytes) {
@@ -169,7 +247,8 @@ const Subtitles = (() => {
         t.label === source.label && t.src === source.src;
       let item = loaded.find(matches);
       if (!item && source.frameId != null) item = (await scan(tabId,true,source)).find(matches);
-      const content = item ? {cues:item.cues} : source.src ? {text:await readSource(source)} : null;
+      // Never use a URL from page state for an extension-privileged fetch.
+      const content = item ? {cues:item.cues} : source.src && !source.movy ? {text:await readSource(source)} : null;
       if (!content) throw new Error("Enable " + source.label + " in the player and scan again, or add a file.");
       if (!add({label:source.label,...content,delay:source === choice ? delay : 0})) {
         throw new Error("Choose fewer or smaller subtitle tracks.");
