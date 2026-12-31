@@ -178,17 +178,22 @@ async function activeTab() {
 
 async function init() {
   if (!SERVER_CONFIG.valid) { stopAll(); setLive(false); return view("noHelper"); }
-  let ping;
-  try { ping = await call("/ping", { timeoutMs: IS_SERVER_MODE ? 5000 : 2500 }); }
+  let ping, status = {};
+  try {
+    const pingP = call("/ping", { timeoutMs: IS_SERVER_MODE ? 5000 : 2500 });
+    const statusP = call("/status", { timeoutMs: IS_SERVER_MODE ? 5000 : 2500 }).catch(() => ({}));
+    [ping, status] = await Promise.all([pingP, statusP]);
+  }
   catch (e) {
     stopAll(); setLive(false);
     if (e && e.redirectBlocked) notify("Server redirect blocked to protect token.", "err");
     return view(e && e.unauthorized ? "needToken" : "noHelper");
   }
   checkHelperVersion(ping);
-  let status = {};
-  try { status = await call("/status"); } catch {}
+  bufferedDash = status.seekable === "dash";
   reflectCast(status);
+  updatePhoneAndLastCast(status);
+  loadPhoneInfo().catch(() => {});
   if (status.casting) {
     showCasting(status.name || status.device || "", whatOf(status), status.url, status.quality);
     refreshPosition();                 // the point on offer, before the first status tick
@@ -198,7 +203,7 @@ async function init() {
 
 function checkHelperVersion(ping) {
   $("helperOld").hidden = true;
-  if (!/^0\.5\.17\.[123]$/.test(ping.version)) {
+  if (ping.version !== browser.runtime.getManifest().version) {
     notify(IS_SERVER_MODE
       ? "Remote and server versions differ. Update the cast server to the matching version."
       : "Remote and helper versions differ. Install the matching Remote helper.", "err");
@@ -219,6 +224,7 @@ function startStatusPoll() {
       return;
     }
     reflectCast(s);
+    updatePhoneAndLastCast(s);
     const inCasting = !$("castingView").hidden;
     if (submitting) return;
     // The casting stream's source failed (a signed url expired / a 4xx): stop it and tell the user to
@@ -308,6 +314,7 @@ function showCasting(name, what, url, quality) {
   $("castingTitle").textContent = what || "";
   populateCastQuality(url || "", quality || "best");
   view("casting");
+  setSubtitleView(true);
   pollTvInfo();
 }
 
@@ -318,6 +325,7 @@ function qmk(tag, cls, txt) { const e = document.createElement(tag); if (cls) e.
 function qLabel(id) {
   const c = qCtx[id];
   if (!c.value || c.value === "best") return t("qualityBest");
+  if (c.value === "wifi") return "720p · Fast Wi-Fi";
   const m = /^itag:(\w+)$/.exec(c.value);
   if (m) for (const r of c.matrix) { const s = r.fps.length === 1; for (const fp of r.fps) for (const o of fp.opts)
     if (o.itag === m[1]) return r.res + "p" + (s ? fp.fps : "") + " · " + o.codec + (o.range === "HDR" ? " HDR" : ""); }
@@ -327,7 +335,7 @@ function qSyncTrig(id) { const b = $(id); if (!b) return; b.dataset.q = qCtx[id]
 // is the current pick still offered by the freshly-loaded source? (else it should fall back to best)
 function qValid(id) {
   const c = qCtx[id], v = c.value;
-  if (!v || v === "best") return true;
+  if (!v || v === "best" || v === "wifi") return true;
   const m = /^itag:(\w+)$/.exec(v);
   if (m) { for (const r of c.matrix) for (const fp of r.fps) for (const o of fp.opts) if (o.itag === m[1]) return true; return false; }
   return (c.qualities || []).includes(v);
@@ -337,6 +345,10 @@ function qMenuRoot(id, menu, onPick) {
   const c = qCtx[id];
   const auto = qmk("div", "qm-item" + (c.value === "best" ? " sel" : "")); auto.appendChild(qmk("span", "qm-l", t("qualityBest")));
   auto.addEventListener("click", () => onPick("best")); menu.appendChild(auto);
+  const wifi = qmk("div", "qm-item" + (c.value === "wifi" ? " sel" : ""));
+  wifi.appendChild(qmk("span", "qm-l", "720p · Fast Wi-Fi"));
+  wifi.appendChild(qmk("span", "qm-hint", "~1.8 Mbps"));
+  wifi.addEventListener("click", () => onPick("wifi")); menu.appendChild(wifi);
   const flat = c.qualities || [];
   if (c.matrix.length || flat.length) menu.appendChild(qmk("div", "qm-sep"));
   if (c.matrix.length) {                        // YouTube: resolution -> codec/range drill-down
@@ -526,6 +538,7 @@ async function showPicker() {
   refreshRecovery().catch(() => {});
   setLive(false);
   view("picker");
+  setSubtitleView(false);
   $("fixCast").hidden = false;
   qCtx.castQuality.url = ""; qCtx.castQuality.value = "best";   // reset casting-view menu tracking
   deviceMap.clear(); rowMap.clear(); $("devices").replaceChildren();
@@ -643,6 +656,8 @@ function selectDevice(id) {
 }
 function refreshSelectionUI() {
   const cur = selectedId && deviceMap.get(selectedId) && deviceMap.get(selectedId).device;
+  $("subtitleMode").hidden = cur?.kind === "cast";
+  updateSubtitleSummary();
   for (const [g, el] of rowMap) {
     const sel = !!cur && groupOf(cur) === g;
     el.classList.toggle("sel", sel);
@@ -1072,6 +1087,34 @@ async function castCurrentTab() {
   }
 }
 
+// Reloading the extension clears its request history while an open player
+// may still have the manifest in its frame's Resource Timing buffer.
+async function recoverManifest(tabId) {
+  try {
+    const frames = await browser.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        if (![...document.querySelectorAll("video")].some(v =>
+          (v.currentSrc || v.src || "").startsWith("blob:") && v.readyState >= 1)) return null;
+        const urls = new Set();
+        for (const entry of performance.getEntriesByType("resource")) {
+          if (!["fetch", "xmlhttprequest", "video"].includes(entry.initiatorType)) continue;
+          if (entry.responseStatus >= 400) continue;
+          const u = new URL(entry.name);
+          if (/^https?:$/.test(u.protocol) && !u.username && !u.password && /\.(mpd|m3u8)$/i.test(u.pathname))
+            urls.add(u.href);
+        }
+        return urls.size === 1 ? [...urls][0] : "";
+      }
+    });
+    // Never guess between players or borrow cookies from a fragment.
+    const players = frames.filter(f => typeof f.result === "string");
+    if (players.length !== 1 || !players[0].result) return null;
+    const url = players[0].result;
+    return { url, type: /\.mpd$/i.test(new URL(url).pathname) ? "dash" : "hls" };
+  } catch { return null; }
+}
+
 async function submitCast() {
   if (!selectedId) return;
   const dev = deviceMap.get(selectedId) && deviceMap.get(selectedId).device;
@@ -1101,27 +1144,22 @@ async function submitCast() {
     // casts the master among them); fall back to any single sniffed source (e.g. a direct file).
     const det = await browser.runtime.sendMessage({ cmd: "getDetected", tabId: tb.id }).catch(() => null);
     const hls = ((det && det.sources) || []).filter(s => s.type === "hls");
-    const src = hls[0] || (det && det.sources && det.sources[0]) || null;
-    if (!src) {
-      // Nothing crossed the wire; ask the page what its own elements point at.
+    let src = hls[0] || det?.sources?.[0];
+    if (!src || (src.type === "file" && /[.]webm(?:[?#]|$)/i.test(src.url))) {
       const el = await readPageMedia(tb.id);
-      if (!el.url) {
-        castEnabled();
-        notify(el.blobOnly
-          ? tOr("errBlobSource", "This page's video has no address that can be cast.")
-          : ((await hasDetectPermission()) ? t("noSourceFound") : t("enableDetectHint")));
-        return;
-      }
-      media = el.url;
-    } else {
-      if (src.type === "file" && /[.]webm(?:[?#]|$)/i.test(src.url)) {
-        const video = await readPageMedia(tb.id);
-        if (video.blobOnly && !video.url) {
-          castEnabled();
-          notify("Only WebM fragments detected. Reload the movie page, press Play, then choose Reconnect & resume.", "err");
+      if (el.blobOnly && !el.url) {
+        src = await recoverManifest(tb.id);
+        if (!src) {
+          notify("Chrome missed the video playlist. Refresh the movie page, press Play, then cast again. Your saved position is unchanged.", "err");
           return;
         }
-      }
+        if (src.type === "hls") hls.push(src);
+      } else if (!src && !el.url) {
+        notify((await hasDetectPermission()) ? t("noSourceFound") : t("enableDetectHint"));
+        return;
+      } else if (!src) media = el.url;
+    }
+    if (src) {
       media = src.url;
       headers = JSON.stringify(src.headers || {});
       if (hls.length) medias = JSON.stringify(hls.map(s => s.url));
@@ -1148,7 +1186,7 @@ async function submitCast() {
   const castWindow = !dvrRec && !supplied && pageWindow > 0
     && (castBehind > 0 || (pageLive && replayableLive(url)));
   try {
-    const caption = supplied || dev.kind === "cast" ? "" : await selectedCaption(tb.id);
+    const subtitles = await selectedSubtitles(tb.id, supplied, dev.kind);
     const customStartInput = $("customStartTime");
     const customStartSec = customStartInput ? parseTimestampInput(customStartInput.value) : -1;
     if (customStartInput.value.trim() && customStartSec < 0) throw new Error("Enter a time like 12:45.");
@@ -1168,18 +1206,17 @@ async function submitCast() {
       (dvrRec ? `&dvrrec=${encodeURIComponent(dvrRec)}` : ``) +
       (dvrRec && castFrom >= 0 ? `&dvrstart=${Math.floor(castFrom)}` : ``) +
       (!dvrRec && castFrom > 0 ? `&start=${Math.floor(castFrom)}` : ``) +
-      (caption ? "&caption=" + encodeURIComponent(caption) : "") +
       (customStartSec === 0 ? `&noautoseek=1` : ``) +
       (!dvrRec && castBehind > 0 ? `&behind=${Math.floor(castBehind)}` : ``) +
       (castWindow ? `&window=${Math.floor(pageWindow)}` : ``) +
       // what the page reported, for the helper's log
       (pgNote ? `&pg=${encodeURIComponent(pgNote)}` : ``);
-    if (body.length > 262144) throw new Error("Request too large. Try a smaller caption file.");
+    if (body.length > 262144) throw new Error("Video request too large.");
     castFrom = -1; castBehind = 0;      // consumed: a later plain cast opens on the live edge
     stage(1,"Checking stream", IS_SERVER_MODE
       ? "The cast server is validating the video source and the selected quality."
       : "The laptop is validating the video source and the selected quality.");
-    const r = await call("/cast", { method: "POST", body });
+    const r = await call("/cast", Subtitles.post(body, subtitles));
     if (r.ok && !r.already) {
       stage(1, IS_SERVER_MODE ? "Starting cast server" : "Starting the helper", "Waiting for the first video data.");
       if (customStartInput) customStartInput.value = "";
@@ -1324,6 +1361,7 @@ async function tvCtrl(params) {
 }
 
 let pollingTv = false;
+let tvStateKnown = false, tvMuteKnown = false, lastCmdAt = 0;
 let jumpTimer = null, jumpTarget = null, jumpUntil = 0;
 async function pollTvInfo() {
   if ($("castingView").hidden || pollingTv) return;
@@ -1331,6 +1369,7 @@ async function pollTvInfo() {
   try { await readTvInfo(); } finally { pollingTv = false; }
 }
 async function readTvInfo() {
+  const pollStarted = Date.now();
   try {
     const [info, rstate] = await Promise.all([
       call("/tv/info",{timeoutMs:6000}).catch(() => null),
@@ -1376,15 +1415,20 @@ async function readTvInfo() {
       if (!tvScrubDragging) $("tvPosLbl").textContent = fmtClock(tvPosSec);
     }
 
+    // Discard stale poll results that started before a more recent interactive command.
+    if (pollStarted < lastCmdAt) return;
+
     const st = String(info.state || "").toUpperCase();
     const isPaused = st === "PAUSED_PLAYBACK";
     const isTrans = st === "TRANSITIONING";
+    tvStateKnown = st === "PLAYING" || st === "PAUSED_PLAYBACK";
     $("tvStateLbl").textContent = isPaused ? "Paused" : (isTrans ? "Loading..." : (st === "PLAYING" ? "Playing" : st || "TV"));
     if (jumpTarget !== null) $("tvStateLbl").textContent = "Seeking…";
     $("tvPlayPause").dataset.paused = String(isPaused);
     $("tvPlayPause").textContent = isPaused ? "Play" : "Pause";
 
     if (typeof info.volume === "number" && info.volume >= 0) {
+      tvMuteKnown = true;
       if (!tvVolDragging) {
         $("tvVolSlider").value = String(info.volume);
         $("tvVolVal").textContent = String(info.volume);
@@ -1395,9 +1439,9 @@ async function readTvInfo() {
     // Update Tab Sync button with latest Chrome video position
     const tabBtn = $("tvTabSyncBtn");
     if (pagePos > 5) {
-      tabBtn.textContent = `↻ ${fmtClock(pagePos)}`;
+      tabBtn.textContent = `Tab ${fmtClock(pagePos)}`;
     } else {
-      tabBtn.textContent = "↻ Tab";
+      tabBtn.textContent = "Tab time";
     }
   } catch {}
 }
@@ -1409,15 +1453,33 @@ function startTvPoll() {
 }
 
 $("tvPlayPause").addEventListener("click", async () => {
+  const wasPaused = $("tvPlayPause").dataset.paused === "true";
+  const wantPaused = !wasPaused;
+  const action = tvStateKnown ? (wasPaused ? "play" : "pause") : "toggle";
+  lastCmdAt = Date.now();
+  // Optimistic update so the button responds immediately; reconcile on response or error.
+  if (tvStateKnown) {
+    $("tvPlayPause").dataset.paused = String(wantPaused);
+    $("tvPlayPause").textContent = wantPaused ? "Play" : "Pause";
+    $("tvStateLbl").textContent = wantPaused ? "Paused" : "Playing";
+  }
   try {
-    const r = await tvCtrl({ action: "toggle" });
+    const r = await tvCtrl({ action });
     if (r && r.ok) {
       const paused = r.state === "PAUSED_PLAYBACK";
+      tvStateKnown = true;
       $("tvPlayPause").dataset.paused = String(paused);
       $("tvPlayPause").textContent = paused ? "Play" : "Pause";
       $("tvStateLbl").textContent = paused ? "Paused" : "Playing";
     }
-  } catch { notify("Could not reach TV", "err"); }
+  } catch {
+    if (tvStateKnown) {
+      $("tvPlayPause").dataset.paused = String(wasPaused);
+      $("tvPlayPause").textContent = wasPaused ? "Play" : "Pause";
+      $("tvStateLbl").textContent = wasPaused ? "Paused" : "Playing";
+    }
+    notify("Could not reach TV", "err");
+  }
 });
 
 // Combine a burst of taps into one TV request and keep its destination visible.
@@ -1432,7 +1494,7 @@ function queueJump(delta) {
   jumpTimer = setTimeout(async () => {
     try { await tvCtrl({action:"seek",t:jumpTarget}); }
     catch { jumpTarget = null; notify("The TV could not seek in this stream.", "err"); }
-  }, 300);
+  }, 180);
 }
 document.querySelectorAll("[data-skip]").forEach(btn =>
   btn.addEventListener("click", () => queueJump(Number(btn.dataset.skip))));
@@ -1499,10 +1561,17 @@ function renderMute(muted) {
   $("tvMuteBtn").setAttribute("aria-label", $("tvMuteBtn").title);
 }
 $("tvMuteBtn").addEventListener("click", async () => {
+  const wasMuted = $("tvMuteBtn").getAttribute("aria-pressed") === "true";
+  const wantMuted = !wasMuted;
+  lastCmdAt = Date.now();
+  if (tvMuteKnown) renderMute(wantMuted);
   try {
-    const r = await tvCtrl({ action: "mute", muted: "toggle" });
-    if (r && r.ok) renderMute(r.muted);
-  } catch { notify("Mute failed", "err"); }
+    const r = await tvCtrl({ action: "mute", muted: tvMuteKnown ? (wantMuted ? "1" : "0") : "toggle" });
+    if (r && r.ok) { tvMuteKnown = true; renderMute(r.muted); }
+  } catch {
+    if (tvMuteKnown) renderMute(wasMuted);
+    notify("Mute failed", "err");
+  }
 });
 
 async function handleEpisodeSwitch(delta) {
@@ -1583,7 +1652,20 @@ async function setupRecovery() {
   await refreshRecovery();
   $("recoveryPanel").hidden = false;
   const lidHelp = $("lidHelp");
-  if (lidHelp) lidHelp.hidden = IS_SERVER_MODE || (await browser.runtime.getPlatformInfo()).os !== "win";
+  if (lidHelp) {
+    const plat = await browser.runtime.getPlatformInfo().catch(() => ({ os: "" }));
+    lidHelp.hidden = IS_SERVER_MODE || !["win", "linux", "mac"].includes(plat.os);
+    const lt = $("lidHelpText");
+    if (lt) {
+      if (plat.os === "linux") {
+        lt.textContent = "On Linux, the helper automatically inhibits lid-close sleep while casting and for 20 minutes after an unexpected disconnect so you can reconnect from your phone.";
+      } else if (plat.os === "mac") {
+        lt.textContent = "On macOS, the helper keeps the Mac awake while idle. Keeping the lid closed requires power + clamshell mode or disabling sleep in macOS power settings.";
+      } else {
+        lt.textContent = "In Windows, search for \"Change what closing the lid does\". Set \"When I close the lid\" to \"Do nothing\" under Plugged in, then save. Keep the laptop plugged in and ventilated.";
+      }
+    }
+  }
   $("syncMode").value = (await browser.storage.local.get("syncMode")).syncMode || "off";
   $("syncMode").onchange = () => browser.storage.local.set({syncMode:$("syncMode").value});
   $("autoRecover").onchange = () => recovery({auto:Number($("autoRecover").checked)}).catch(() => notify("Could not save setting", "err"));
@@ -1609,45 +1691,347 @@ async function setupRecovery() {
   setInterval(() => {
     if ($("recoveryPanel").open) refreshRecovery().catch(() => {});
   }, 3000);
-  const tb = await activeTab();
-  const frames = await browser.scripting.executeScript({
-    target:{tabId:tb.id, allFrames:true},
-    func:() => Array.from(document.querySelectorAll("video")).flatMap((v,i) =>
-      Array.from(v.textTracks,(t,j) => ({i,j,label:t.label || t.language || t.kind, count:t.cues?.length}))
-        .filter(t => t.count))
-  }).catch(() => []);
-  const lang = (await browser.storage.local.get("captionLang")).captionLang;
-  for (const {frameId,result} of frames) for (const track of result || []) {
-    const opt = new Option(track.label, JSON.stringify([frameId,track.i,track.j]));
-    $("tracks").add(opt);
-    if (lang === track.label) opt.selected = true;
-  }
-  $("tracks").onchange = () => browser.storage.local.set({captionLang:$("tracks").value ? $("tracks").selectedOptions[0].text : ""});
 }
 
-function subtitleText(text, offset) {
-  const stamp = seconds => new Date(Math.max(0,Math.round(seconds*1000))).toISOString().slice(11,23).replace(".",",");
-  const seconds = value => value.replace(",",".").split(":").reduce((n,x) => n*60+Number(x),0);
-  const lines = [];
-  for (const block of text.replace(/\r/g,"").split(/\n\s*\n/)) {
-    const m = block.match(/^(?:[^\n]*\n)?([\d:]+[.,]\d+)\s+-->\s+([\d:]+[.,]\d+)[^\n]*\n([\s\S]+)/);
-    if (!m || seconds(m[2])+offset <= 0) continue;
-    lines.push([lines.length+1, stamp(seconds(m[1])+offset)+" --> "+stamp(seconds(m[2])+offset), m[3].trim()].join("\n"));
-  }
-  if (!lines.length) throw new Error("No usable subtitle cues");
-  return lines.join("\n\n")+"\n";
+// ---- Phone Remote QR Handoff & One-Click Reconnect ----
+let phoneInfo = null;
+
+function phoneBaseUrl(info) {
+  if (!info) return "";
+  if (IS_SERVER_MODE && SERVER_CONFIG.valid && CONTROL) return CONTROL + "/remote";
+  if (info.lan_url) return info.lan_url;
+  return CONTROL + "/remote";
 }
 
-async function selectedCaption(tabId) {
-  const file = $("subtitleFile").files[0];
-  const offset = Number($("offset").value) || 0;
-  if (file) return subtitleText(await file.text(), offset);
-  if (!$("tracks").value) return "";
-  const [frame,i,j] = JSON.parse($("tracks").value);
-  const [{result}] = await browser.scripting.executeScript({
-    target:{tabId,frameIds:[frame]}, args:[i,j],
-    func:(i,j) => Array.from(document.querySelectorAll("video")[i].textTracks[j].cues,
-      c => "00:"+c.startTime.toFixed(3)+" --> 00:"+c.endTime.toFixed(3)+"\n"+c.text).join("\n\n")
+function phonePairUrl(info) {
+  const base = phoneBaseUrl(info);
+  if (!base) return "";
+  return info.token ? `${base}#pair=${encodeURIComponent(info.token)}` : base;
+}
+
+function formatPin(pin) {
+  const s = String(pin || "").trim();
+  return s.length === 6 ? `${s.slice(0, 3)} ${s.slice(3)}` : (s || "------");
+}
+
+function awakeSummary(awake) {
+  if (!awake) return { text: "", ok: false };
+  if (awake.active && awake.lid_protected) {
+    return { text: "Lid-close stay-awake active", ok: true };
+  }
+  if (awake.active) {
+    return {
+      text: awake.platform === "windows"
+        ? "Awake while open (set Windows lid to Do nothing)"
+        : "Laptop staying awake while casting",
+      ok: true,
+    };
+  }
+  if (awake.platform === "linux") {
+    return { text: "Lid-close stay-awake arms automatically when casting", ok: false };
+  }
+  return { text: "Keep laptop awake when closing the lid", ok: false };
+}
+
+function renderPhonePanel() {
+  if (!phoneInfo || !phoneInfo.enabled) {
+    $("phoneBtn").hidden = true;
+    $("phoneStrip").hidden = true;
+    $("phonePanel").hidden = true;
+    return;
+  }
+  $("phoneBtn").hidden = false;
+  $("phoneStrip").hidden = false;
+  const base = phoneBaseUrl(phoneInfo);
+  const pairUrl = phonePairUrl(phoneInfo);
+  const shortUrl = base.replace(/^https?:\/\//, "");
+  $("phoneUrlText").textContent = shortUrl;
+  $("phonePin").textContent = formatPin(phoneInfo.pin);
+  const aw = awakeSummary(phoneInfo.awake);
+  const awEl = $("phoneAwakeNote");
+  awEl.textContent = aw.text;
+  awEl.classList.toggle("ok", aw.ok);
+  $("phoneStripSub").textContent = aw.ok ? `${shortUrl} · ${aw.text}` : shortUrl;
+  if (typeof LanCastQR !== "undefined" && pairUrl) {
+    try {
+      const svgStr = LanCastQR.renderSvg(pairUrl, 3);
+      const doc = new DOMParser().parseFromString(svgStr, "image/svg+xml");
+      $("phoneQr").replaceChildren(document.importNode(doc.documentElement, true));
+    } catch {}
+  }
+}
+
+async function loadPhoneInfo() {
+  try {
+    const res = await call("/remote/info", { timeoutMs: 3000 });
+    if (res && res.ok) {
+      phoneInfo = res;
+      renderPhonePanel();
+    }
+  } catch {}
+}
+
+function updatePhoneAndLastCast(s) {
+  if (phoneInfo && s && s.awake) {
+    phoneInfo.awake = s.awake;
+    const aw = awakeSummary(s.awake);
+    const awEl = $("phoneAwakeNote");
+    if (awEl) {
+      awEl.textContent = aw.text;
+      awEl.classList.toggle("ok", aw.ok);
+    }
+    const shortUrl = phoneBaseUrl(phoneInfo).replace(/^https?:\/\//, "");
+    if ($("phoneStripSub") && shortUrl) {
+      $("phoneStripSub").textContent = aw.ok ? `${shortUrl} · ${aw.text}` : shortUrl;
+    }
+  }
+  const btn = $("resumeLastCast");
+  if (!btn) return;
+  const lc = s && s.last_cast;
+  const showLast = !!(lc && lc.available && !s.casting && $("resumeSaved").hidden);
+  btn.hidden = !showLast;
+  if (showLast) {
+    const t = lc.pos > 5 ? ` · ${fmtClock(Math.max(0, lc.pos - 3))}` : "";
+    const shortTitle = (lc.title || "last video").slice(0, 26);
+    btn.textContent = `Reconnect ${shortTitle}${t}`;
+  }
+}
+
+function setPhonePanelOpen(open) {
+  $("phonePanel").hidden = !open;
+  $("phoneBtn").classList.toggle("on", open);
+  $("phoneBtn").setAttribute("aria-expanded", String(open));
+  if (open) loadPhoneInfo().catch(() => {});
+}
+
+$("phoneBtn").addEventListener("click", () => setPhonePanelOpen($("phonePanel").hidden));
+$("phoneStrip").addEventListener("click", () => setPhonePanelOpen($("phonePanel").hidden));
+$("phoneCloseBtn").addEventListener("click", () => setPhonePanelOpen(false));
+
+$("phoneCopyBtn").addEventListener("click", async () => {
+  const url = phonePairUrl(phoneInfo);
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    notify("Phone remote link copied");
+  } catch {
+    notify("Could not copy to clipboard", "err");
+  }
+});
+
+$("phoneOpenBtn").addEventListener("click", () => {
+  const url = phonePairUrl(phoneInfo);
+  if (url) browser.tabs.create({ url });
+});
+
+$("phoneResetBtn").addEventListener("click", async () => {
+  $("phoneResetBtn").disabled = true;
+  try {
+    const res = await call("/remote/reset-token", { method: "POST", body: "" });
+    if (res && res.ok) {
+      phoneInfo = res;
+      renderPhonePanel();
+      notify("Phone pairing link reset. Scan the new QR code.");
+    }
+  } catch {
+    notify("Could not reset phone pairing", "err");
+  } finally {
+    $("phoneResetBtn").disabled = false;
+  }
+});
+
+async function triggerRemoteReconnect(btn) {
+  if (btn) btn.disabled = true;
+  suppressUntil = Date.now() + 14000;
+  try {
+    const r = await call("/remote/reconnect", { method: "POST", body: "", timeoutMs: 15000 });
+    if (r && r.ok) {
+      notify(r.pos > 3 ? `Reconnecting at ${fmtClock(r.pos)}…` : "Reconnecting to TV…");
+      showCasting(r.name || r.device || "", r.title || "", "", "best");
+    } else {
+      notify((r && r.error) || "Could not reconnect", "err");
+    }
+  } catch {
+    notify("Could not reach helper to reconnect", "err");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+$("tvReconnectBtn").addEventListener("click", () => triggerRemoteReconnect($("tvReconnectBtn")));
+$("resumeLastCast").addEventListener("click", () => triggerRemoteReconnect($("resumeLastCast")));
+
+let subtitleChoices = [];
+let subtitleTab = null;
+let subtitleScan = 0;
+let savedSubtitles = null;
+
+function setSubtitleView(casting) {
+  const panel = $("subtitlePanel");
+  const anchor = casting ? $("tvRemoteCard") : $("enableDetect");
+  anchor.before(panel);
+  panel.open = false;
+  $("applySubs").hidden = !casting;
+  $("applySubs").disabled = true;
+  $("phoneTracks").hidden = casting;
+  $("subtitleFile").value = "";
+  $("offset").value = "0";
+  $("tracks").replaceChildren(new Option("Off", "-1"));
+  savedSubtitles = null;
+  subtitleChoices = [];
+  refreshSubtitles().catch(() => { $("subStatus").textContent = "Could not load subtitles. Scan again."; });
+}
+
+function selectedSavedTrack() {
+  const value = $("tracks").value;
+  return value.startsWith("saved:") ? Number(value.slice(6)) : -1;
+}
+
+$("applySubs").onclick = async () => {
+  if (!savedSubtitles) return;
+  const btn = $("applySubs");
+  btn.disabled = true;
+  try {
+    if (!$("offset").checkValidity()) throw new Error("Enter a delay within one hour.");
+    const delay = Math.round(Number($("offset").value) * 1000);
+    const catalog = {...savedSubtitles, tracks:[...savedSubtitles.tracks], selected:selectedSavedTrack(),
+      mode:$("subtitleMode").hidden ? "native" : $("subtitleMode").value, size:$("subtitleSize").value};
+    const choice = subtitleChoices[Number($("tracks").value)];
+    const file = $("subtitleFile").files[0];
+    if (choice || file) {
+      const added = await Subtitles.collect(subtitleTab, {choice, file, delay});
+      catalog.selected = catalog.tracks.push(added.tracks[0]) - 1;
+    } else if (catalog.selected >= 0) {
+      catalog.tracks[catalog.selected] = {...catalog.tracks[catalog.selected],delay};
+    }
+    const result = await call("/remote/subtitles", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:"apply",subtitles:catalog}), timeoutMs:45000});
+    if (!result.ok) throw new Error(result.error || "Could not apply subtitles.");
+    $("subtitleFile").value = "";
+    notify("Subtitles updated. Reconnecting to TV…");
+    await refreshSubtitles();
+  } catch (e) {
+    notify(e.message || "Could not apply subtitles.", "err");
+  } finally { btn.disabled = !savedSubtitles; }
+};
+
+async function refreshSubtitles(manifests = false) {
+  const gen = ++subtitleScan;
+  const casting = !$("castingView").hidden;
+  const saved = casting ? await call("/remote/subtitles") : null;
+  if (casting && !saved?.subtitles) throw new Error("Subtitle controls unavailable.");
+  const tab = await activeTab();
+  const prefs = await browser.storage.local.get(["captionLang", "shareSubtitles"]);
+  const menu = $("tracks");
+  const previous = subtitleChoices[Number(menu.value)];
+  const checked = casting ? [] : extraTracks();
+  const detected = await browser.runtime.sendMessage({cmd:"getDetected",tabId:tab.id}).catch(() => null);
+  const items = await Subtitles.scan(tab.id);
+  function add(item) {
+    if (!items.some(t => t.src === item.src)) items.push(item);
+  }
+  if (manifests) {
+    $("subStatus").textContent = "Reading subtitle playlists…";
+    const sources = (detected?.sources || []).filter(t => t.type === "hls" || t.type === "dash");
+    sources.sort((a,b) => Number(/master|manifest|index/i.test(b.url)) - Number(/master|manifest|index/i.test(a.url)));
+    const tracks = await Promise.all(sources.slice(0,5).map(async s => {
+      try { return Subtitles.manifestTracks(await Subtitles.fetchText(s.url), s.url); }
+      catch { return []; }
+    }));
+    tracks.flat().forEach(add);
+  }
+  for (const src of detected?.subtitles || []) {
+    const u = new URL(src);
+    const lang = u.searchParams.get("lang") || u.searchParams.get("language");
+    const filename = u.pathname.split("/").pop();
+    const label = lang && /^[\w-]{2,16}$/.test(lang) ? lang :
+      (/^[\p{L}\d._ -]{1,48}\.(srt|vtt|ssa|ass)$/iu.test(filename) ? filename : "Download " + (items.length+1));
+    add({src,label});
+  }
+  if (gen !== subtitleScan) return;
+  if (subtitleTab == null) $("shareSubs").checked = !!prefs.shareSubtitles;
+  subtitleTab = tab.id;
+  subtitleChoices = items;
+  menu.replaceChildren(new Option("Off", "-1"));
+  $("extraTracks").replaceChildren();
+  if (casting) {
+    savedSubtitles = saved.subtitles;
+    savedSubtitles.tracks.forEach((track,index) => {
+      menu.add(new Option(track.label + " · saved", "saved:" + index));
+    });
+    const index = savedSubtitles.selected;
+    menu.value = index < 0 ? "-1" : "saved:" + index;
+    $("offset").value = (savedSubtitles.tracks[index]?.delay || 0) / 1000;
+    $("subtitleMode").value = savedSubtitles.mode;
+    $("subtitleSize").value = savedSubtitles.size;
+    $("subtitleMode").hidden = saved.kind === "cast";
+    $("applySubs").disabled = false;
+  }
+  items.forEach((t,i) => {
+    const source = t.frameId != null ? (t.loaded ? "loaded" : "player") : t.hls ? "playlist" : "file";
+    const option = new Option(t.label + " · " + source,String(i));
+    menu.add(option);
+    if (casting) return;
+    const row = document.createElement("label");
+    row.className = "subRow";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = String(i);
+    box.checked = checked.some(c => c.label === t.label && c.src === t.src);
+    row.append(box, option.text);
+    $("extraTracks").append(row);
+    if (previous ? previous.src === t.src && previous.label === t.label :
+        t.frameId != null && prefs.captionLang === t.label && menu.value === "-1") option.selected = true;
   });
-  return subtitleText(result, offset);
+  $("subStatus").textContent = menu.options.length > 1
+    ? "Choose a track or add a UTF-8 SRT, VTT, ASS or SSA file."
+    : "Enable a language in the player, then scan again. You can also add a subtitle file.";
+  updateSubtitleSummary();
+}
+
+function extraTracks() {
+  return Array.from($("extraTracks").querySelectorAll("input:checked"), box => subtitleChoices[Number(box.value)]);
+}
+
+function updateSubtitleSummary() {
+  const file = $("subtitleFile").files[0];
+  const choice = subtitleChoices[Number($("tracks").value)];
+  $("subPick").textContent = file?.name || choice?.label || savedSubtitles?.tracks[selectedSavedTrack()]?.label || "Off";
+  $("clearSubFile").hidden = !file;
+  $("subtitleSize").hidden = $("subtitleMode").value !== "burn" || $("subtitleMode").hidden;
+  for (const box of $("extraTracks").querySelectorAll("input")) {
+    box.parentElement.hidden = !file && box.value === $("tracks").value;
+  }
+}
+
+$("scanSubs").onclick = async () => {
+  $("scanSubs").disabled = true;
+  try { await refreshSubtitles(true); }
+  catch { $("subStatus").textContent = "Could not read the player. Try adding a file."; }
+  finally { $("scanSubs").disabled = false; }
+};
+$("tracks").onchange = () => {
+  $("subtitleFile").value = "";
+  const choice = subtitleChoices[Number($("tracks").value)];
+  if (savedSubtitles) {
+    $("offset").value = (savedSubtitles.tracks[selectedSavedTrack()]?.delay || 0) / 1000;
+  } else {
+    browser.storage.local.set({captionLang:choice?.frameId != null ? choice.label : ""});
+  }
+  updateSubtitleSummary();
+};
+$("clearSubFile").onclick = () => { $("subtitleFile").value = ""; updateSubtitleSummary(); };
+$("subtitleFile").onchange = $("subtitleMode").onchange = updateSubtitleSummary;
+$("shareSubs").onchange = () => browser.storage.local.set({shareSubtitles:$("shareSubs").checked});
+
+async function selectedSubtitles(tabId, supplied, kind) {
+  const file = $("subtitleFile").files[0];
+  const fromTab = !supplied && subtitleTab === tabId;
+  const choice = fromTab && subtitleChoices[Number($("tracks").value)];
+  const share = fromTab && $("shareSubs").checked;
+  const extras = fromTab ? extraTracks().filter(t => file || t !== choice) : [];
+  if (!choice && !file && !share && !extras.length) return null;
+  if (!$("offset").checkValidity()) throw new Error("Enter a delay within one hour.");
+  return Subtitles.collect(tabId, {choice, file, share, extras, delay:Math.round(Number($("offset").value)*1000),
+    mode:kind === "cast" ? "native" : $("subtitleMode").value, size:$("subtitleSize").value});
 }

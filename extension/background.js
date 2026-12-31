@@ -8,7 +8,7 @@
 // for browser.* and promise-returning onMessage. In Firefox it is an event page and the polyfill is
 // already loaded via the manifest's background.scripts, so importScripts is absent and this is skipped.
 if (typeof importScripts === "function") {
-  importScripts("browser-polyfill.js", "server-config.js", "constants.js");
+  importScripts("browser-polyfill.js", "server-config.js", "constants.js", "subtitles.js");
 }
 
 // Headers the sniffer captures to replay. Keep in sync with the helper's _REPLAY_HEADERS
@@ -233,7 +233,18 @@ async function resolveRecording(tabId) {
   } catch {}
 }
 
+// Keep downloaded subtitles out of video detection, even during heavy segment churn.
+// A query can distinguish languages. Retain no replay headers for subtitle requests.
+const subtitleFiles = new Map();
+function recordSubtitle(tabId, url) {
+  if (tabId < 0 || !/^https?:/i.test(url) || url.length > 8192) return;
+  const list = [url, ...(subtitleFiles.get(tabId) || []).filter(x => x !== url)].slice(0, 24);
+  subtitleFiles.set(tabId, list);
+  browser.storage.session.set({["subtitles:" + tabId]:list}).catch(() => {});
+}
 function clearTabDirs(tabId) {   // drop this tab's stream-directory ownerships so they can't outlive its stream
+  subtitleFiles.delete(tabId);
+  browser.storage.session.remove("subtitles:" + tabId).catch(() => {});
   for (const [dir, t] of dirTab) if (t === tabId) dirTab.delete(dir);
 }
 function onBeforeRequest(d) {
@@ -265,6 +276,10 @@ function attachOrphans(dir, tabId) {
 }
 function onHeadersReceived(d) {
   const ct = ctOf(d.responseHeaders);
+  if (Subtitles.isFile(d.url, ct)) {
+    if (d.statusCode < 400 && d.method === "GET") recordSubtitle(d.tabId, d.url);
+    return;
+  }
   const type = classify(d.url, ct);
   if (!type) {
     // A media segment (.ts/.m4s / video/mp2t) shares its playlist's stream directory but, unlike a
@@ -364,7 +379,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       }
       const rank = (t) => (t === "hls" ? 0 : t === "dash" ? 1 : 2);
       arr = [...arr].sort((a, b) => rank(a.type) - rank(b.type) || b.ts - a.ts);
-      return { sources: arr, qualities: qualCache.get(msg.tabId) || null,
+      const key = "subtitles:" + msg.tabId;
+      const subtitles = subtitleFiles.get(msg.tabId) || (await browser.storage.session.get(key).catch(() => ({})))[key] || [];
+      return { sources: arr, subtitles, qualities: qualCache.get(msg.tabId) || null,
                rec: (recCache.get(msg.tabId) || {}).rec || "" };
     })();
   }
@@ -404,6 +421,7 @@ async function helperCallBg(path, opts) {
   try { token = (await browser.storage.local.get("token")).token || ""; } catch {}
   const r = await helperFetch(path, {
     method: opts && opts.method,
+    headers: opts && opts.headers,
     body: opts && opts.body,
     token,
   });
@@ -599,7 +617,16 @@ async function switchEpisode(delta, explicitTabId) {
       (medias ? `&medias=${encodeURIComponent(medias)}` : ``) +
       `&noautoseek=1`;
 
-    const res = await helperCallBg("/cast", { method: "POST", body });
+    const prefs = await browser.storage.local.get(["captionLang", "shareSubtitles"]);
+    let subtitles = null;
+    if (prefs.shareSubtitles || prefs.captionLang) {
+      subtitles = await Subtitles.collect(tabId, {share:true, preferred:prefs.captionLang}).catch(() => null);
+      if (subtitles && !prefs.shareSubtitles) {
+        if (subtitles.selected < 0) subtitles = null;
+        else subtitles.tracks = subtitles.tracks.slice(0, 1);
+      }
+    }
+    const res = await helperCallBg("/cast", Subtitles.post(body, subtitles));
     if (res && res.ok) {
       await browser.storage.session.set({
         lastCast: { tabId, url: updatedTab.url, device, name: devName, kind: devKind, quality }
@@ -615,13 +642,28 @@ async function switchEpisode(delta, explicitTabId) {
   }
 }
 
+let cachedAutoPlayNext = null;
+if (browser.storage && browser.storage.onChanged) {
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.autoPlayNext) cachedAutoPlayNext = !!changes.autoPlayNext.newValue;
+  });
+}
+
 async function checkAutoPlayNext() {
   if (epSwitchBusy) return;
   try {
-    const st = await browser.storage.local.get("autoPlayNext");
-    if (!st.autoPlayNext) return;
-    const info = await helperCallBg("/tv/info");
-    if (info && info.ok && info.ended && info.ended_at && info.ended_at > lastHandledEndedAt) {
+    if (cachedAutoPlayNext === null) {
+      const st = await browser.storage.local.get("autoPlayNext");
+      cachedAutoPlayNext = !!st.autoPlayNext;
+    }
+    const sess = cachedAutoPlayNext ? null : await browser.storage.session.get("lastCast").catch(() => null);
+    if (!cachedAutoPlayNext && !(sess && sess.lastCast)) return;
+    const info = await helperCallBg("/tv/info?ext=1");
+    if (info && info.remote_cmd && (info.remote_cmd.action === "next_ep" || info.remote_cmd.action === "prev_ep")) {
+      await switchEpisode(info.remote_cmd.action === "next_ep" ? 1 : -1);
+      return;
+    }
+    if (cachedAutoPlayNext && info && info.ok && info.ended && info.ended_at && info.ended_at > lastHandledEndedAt) {
       lastHandledEndedAt = info.ended_at;
       await helperCallBg("/tv/control?action=clear_ended").catch(() => {});
       await switchEpisode(1);

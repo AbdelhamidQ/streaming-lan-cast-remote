@@ -51,6 +51,7 @@ import getpass
 import gzip
 import html
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -71,7 +72,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 
-HELPER_VERSION = "0.5.17.3"  # paired Remote helper and extension release
+HELPER_VERSION = "0.5.17.5"  # paired Remote helper and extension release
 DEFAULT_URL = ""           # the extension passes the stream URL per cast
 DEFAULT_TV = ""            # the extension passes the chosen renderer's IP per cast
 DMR_PORT = 9197
@@ -84,6 +85,7 @@ PROXY_CTL_FILE = os.path.join(tempfile.gettempdir(), "streaming-lan-cast-proxy-c
 PROXY_NOLIVE_FILE = os.path.join(tempfile.gettempdir(), "streaming-lan-cast-nolive")         # proxy->control: this cast has no live edge to return to
 PROXY_SEEK_FILE = os.path.join(tempfile.gettempdir(), "streaming-lan-cast-seekable")         # proxy->control: this cast carries its own timeline, so it can be moved through
 PROXY_ENDED_FILE = os.path.join(tempfile.gettempdir(), "streaming-lan-cast-ended.json")      # proxy->control: VOD episode reached natural end (for auto-play next)
+PROXY_STATE_FILE = os.path.join(tempfile.gettempdir(), "streaming-lan-cast-proxy-state.json")  # proxy->control: latest TV state/pos/dur to avoid duplicate SOAP storms
 # The live stream this cast is replaying and where from. Held here because the playlist is served on
 # one thread and re-anchored on another, and both have to agree on which moment the cast starts at.
 _REPLAY = {"anchor": None, "t0": 0.0, "gd": 0, "window": 43200.0,
@@ -160,6 +162,14 @@ HISTORY = os.path.join(TOKEN_DIR, "progress.json")
 EVENTS = os.path.join(TOKEN_DIR, "events.jsonl")
 PREFS = os.path.join(TOKEN_DIR, "recovery.json")
 CAPTIONS = os.path.join(TOKEN_DIR, "captions.srt")
+LAST_CAPTIONS = os.path.join(TOKEN_DIR, "last-captions.srt")
+LAST_CAST_FILE = os.path.join(TOKEN_DIR, "last-cast.json")
+REMOTE_TOKEN_FILE = os.path.join(TOKEN_DIR, "remote-token")
+REMOTE_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "remote.html")
+DEFAULT_REMOTE_PORT = 9989
+STANDBY_AWAKE_SECS = 20 * 60
+STANDBY_EXTEND_SECS = 10 * 60
+STANDBY_MAX_SECS = 45 * 60
 _caption = b""
 _event_lock = threading.Lock()
 
@@ -182,6 +192,163 @@ def _save(path, value):
         _safe_unlink(tmp)
 
 
+# Keep original cue times (integer milliseconds) separate from the per-track
+# delay. Moving a track earlier and then back must never lose its first lines.
+SUBTITLE_LIMIT = 2 * 1024 * 1024
+SUBTITLE_BODY_LIMIT = 6 * 1024 * 1024
+_SUB_TIME = r"(?:(?:\d{1,3}):)?\d{1,2}:\d{2}[.,]\d{1,3}"
+_SUB_TIMING = re.compile(rf"^({_SUB_TIME})[ \t]+-->[ \t]+({_SUB_TIME})(?:[ \t].*)?$")
+
+
+def _cue_ms(value):
+    parts = value.replace(",", ".").split(":")
+    seconds, fraction = parts.pop().split(".")
+    minutes = int(parts.pop())
+    if minutes > 59 or int(seconds) > 59:
+        raise ValueError("Invalid subtitle timestamp.")
+    return (((int(parts[0]) if parts else 0) * 60 + minutes) * 60 + int(seconds)) * 1000 + int(fraction.ljust(3, "0"))
+
+
+def _parse_subtitles(text):
+    if not isinstance(text, str) or len(text.encode()) > SUBTITLE_LIMIT or "\0" in text:
+        raise ValueError("Choose a UTF-8 subtitle file up to 2 MiB.")
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    cues = []
+    if re.search(r"(?im)^\[events\]\s*$", text):
+        for line in text.splitlines():
+            if not line.lower().startswith("dialogue:"):
+                continue
+            fields = line.split(",", 9)
+            if len(fields) != 10 or not all(re.fullmatch(_SUB_TIME, t.strip()) for t in fields[1:3]):
+                continue
+            body = re.sub(r"\{[^{}]*\}", "", fields[9]).replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
+            if body.strip():
+                cues.append([_cue_ms(fields[1].strip()), _cue_ms(fields[2].strip()), body])
+    else:
+        for block in re.split(r"\n[ \t]*\n", text):
+            lines = block.strip().split("\n")
+            if lines[0].startswith(("NOTE ", "NOTE\t")) or lines[0] in ("NOTE", "STYLE", "REGION"):
+                continue
+            for i, line in enumerate(lines[:2]):
+                m = _SUB_TIMING.fullmatch(line.strip())
+                if m and len(lines) > i + 1:
+                    body = "\n".join(lines[i+1:])
+                    body = html.unescape(re.sub(r"<[^<>\n]{1,256}>", "", body))
+                    if body.strip():
+                        cues.append([_cue_ms(m[1]), _cue_ms(m[2]), body])
+                    break
+    return cues
+
+
+def _subtitle_track(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid subtitle track.")
+    label = raw.get("label", "Subtitles")
+    delay = raw.get("delay", 0)
+    if not isinstance(label, str) or type(delay) is not int or abs(delay) > 3600000:
+        raise ValueError("Use a subtitle delay within one hour.")
+    cues = _parse_subtitles(raw["text"]) if "text" in raw else raw.get("cues")
+    if not isinstance(cues, list) or not 1 <= len(cues) <= 15000:
+        raise ValueError("Choose a track with 1 to 15,000 readable subtitle lines.")
+    clean = []
+    for i, cue in enumerate(cues):
+        if not isinstance(cue, list) or len(cue) != 3:
+            raise ValueError("Invalid subtitle line.")
+        start, end, text = cue
+        if (type(start) is not int or type(end) is not int or not 0 <= start < end <= 360000000
+                or not isinstance(text, str) or not text.strip() or len(text) > 4096 or "\0" in text):
+            raise ValueError(f"Check the text and start/end times on line {i+1}.")
+        clean.append([start, end, re.sub(r"\n(?:[ \t]*\n)+", "\n", text.replace("\r", "").strip())])
+    clean.sort(key=lambda c: c[0])
+    track = {"label": " ".join(label.split())[:80] or "Subtitles", "delay": delay, "cues": clean}
+    if len(json.dumps(track, ensure_ascii=False).encode()) > SUBTITLE_LIMIT:
+        raise ValueError("This subtitle track is too large.")
+    return track
+
+
+def _subtitle_catalog(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid subtitles.")
+    tracks = raw.get("tracks", [])
+    selected = raw.get("selected", -1)
+    mode, size = raw.get("mode", "native"), raw.get("size", "medium")
+    if not isinstance(tracks, list) or len(tracks) > 12:
+        raise ValueError("Keep up to 12 subtitle tracks per video.")
+    if (type(selected) is not int or not -1 <= selected < len(tracks)
+            or mode not in ("native", "burn") or size not in ("small", "medium", "large")):
+        raise ValueError("Invalid subtitle selection.")
+    catalog = dict(revision=secrets.token_hex(12), selected=selected, mode=mode, size=size,
+                   tracks=[_subtitle_track(t) for t in tracks])
+    if len(json.dumps(catalog, ensure_ascii=False).encode()) > 5 * 1024 * 1024:
+        raise ValueError("Keep the subtitle collection under 5 MiB.")
+    return catalog
+
+
+def _subtitle_bytes(track, vtt=False):
+    def stamp(ms):
+        seconds, fraction = divmod(ms, 1000)
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours:02}:{minutes:02}:{seconds:02}{'.' if vtt else ','}{fraction:03}"
+    blocks = []
+    for start, end, text in track["cues"]:
+        start, end = max(0, start + track["delay"]), end + track["delay"]
+        if end <= 0:
+            continue
+        if vtt:
+            text = html.escape(text, quote=False)
+        blocks.append(f"{len(blocks)+1}\n{stamp(start)} --> {stamp(end)}\n{text}\n")
+    if not blocks:
+        raise ValueError("This delay would hide every subtitle.")
+    body = ("WEBVTT\n\n" if vtt else "") + "\n".join(blocks)
+    return body.replace("\n", "\r\n").encode("utf-8" if vtt else "utf-8-sig")
+
+
+def _subtitle_output(catalog, kind, media, src_kind, src_vod):
+    if catalog["selected"] < 0:
+        return b""
+    track = catalog["tracks"][catalog["selected"]]
+    if catalog["mode"] == "burn":
+        dash = media and src_vod and _proto_target(media, src_kind).startswith("dash://")
+        if kind != "dlna" or not (dash or (media and src_kind == "hls" and src_vod)):
+            raise ValueError("Burn-in needs an on-demand DLNA HLS or DASH video. Choose TV native.")
+        ff = _ffmpeg_bin()
+        if not ff or not _dash_encoder(ff):
+            raise ValueError("Burn-in needs FFmpeg with an H.264 encoder.")
+        try:
+            filters = subprocess.run([ff, "-hide_banner", "-filters"], capture_output=True,
+                                     timeout=5, creationflags=NO_WINDOW).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            filters = b""
+        if b" subtitles " not in filters:
+            raise ValueError("Burn-in needs FFmpeg with the libass subtitles filter.")
+    return _subtitle_bytes(track, vtt=kind == "cast")
+
+
+def _write_subtitle(path, data):
+    fd, tmp = tempfile.mkstemp(dir=TOKEN_DIR)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+        os.replace(tmp, path)
+    finally:
+        _safe_unlink(tmp)
+
+
+def _stage_subtitles(extra, catalog, data):
+    if data:
+        _write_subtitle(LAST_CAPTIONS, data)
+        if catalog["mode"] == "burn":
+            extra.extend(["--burn-subtitles", catalog["size"]])
+        else:
+            _write_subtitle(CAPTIONS, data)
+            extra.append("--captions")
+    else:
+        _safe_unlink(LAST_CAPTIONS)
+    if "--captions" not in extra:
+        _safe_unlink(CAPTIONS)
+
+
 def _key(url):
     return hashlib.sha256(url.encode()).hexdigest()
 
@@ -200,13 +367,20 @@ def event(name, **metrics):
         pass
 
 
+_events_cache = {"key": None, "rows": []}
+
+
 def _cast_events(pid):
     """Bound popup reads and exclude other sessions, URLs and request headers."""
     if not pid:
         return []
     try:
+        st = os.stat(EVENTS)
+        ckey = (EVENTS, pid, st.st_size, st.st_mtime_ns)
+        if _events_cache["key"] == ckey:
+            return list(_events_cache["rows"])
         with open(EVENTS, "rb") as f:
-            f.seek(max(0, os.fstat(f.fileno()).st_size - 16384))
+            f.seek(max(0, st.st_size - 16384))
             if f.tell():
                 f.readline()
             rows = [json.loads(line) for line in f if line.endswith(b"\n")]
@@ -217,7 +391,10 @@ def _cast_events(pid):
             result.append(row)
             if row["event"] == "proxy-start":
                 break
-        return result[::-1]
+        result.reverse()
+        _events_cache["key"] = ckey
+        _events_cache["rows"] = result
+        return list(result)
     except (OSError, ValueError, KeyError):
         return []
 
@@ -932,31 +1109,186 @@ def _dash_tracks(text, quality):
     return vi, ai, bool(videos and not videos[vi][1]), bool(audio and not audio[ai])
 
 
-def _dash_encoder(ff):
-    # Test the actual driver, not just whether the binary lists a QSV encoder.
-    for encoder in (["h264_qsv"] if IS_WIN or sys.platform.startswith("linux") else []) + ["libx264", "libopenh264"]:
+def _dash_selected_height(text, vi):
+    import xml.etree.ElementTree as ET
+    heights = []
+    try:
+        for group in ET.fromstring(text).findall(".//{*}AdaptationSet"):
+            for rep in group.findall("{*}Representation"):
+                data = {**group.attrib, **rep.attrib}
+                kind = data.get("contentType") or data.get("mimeType", "").split("/")[0]
+                if kind == "video":
+                    h = int(data["height"]) if re.fullmatch(r"[0-9]{1,5}", data.get("height", "")) else 0
+                    heights.append(h)
+    except Exception:
+        return 0
+    return heights[vi] if 0 <= vi < len(heights) else 0
+
+
+def _dash_encoder(ff, skip=()):
+    # Test the actual driver, not just whether the binary lists an encoder.
+    # Cache per ffmpeg binary + mtime across proxy child processes to save ~300-500ms per cast.
+    cache_path = os.path.join(TOKEN_DIR, "encoder-cache.json")
+    ff_mtime = 0
+    try:
+        ff_mtime = int(os.path.getmtime(ff))
+    except OSError:
+        pass
+    if not skip:
+        cached = _load(cache_path)
+        if (isinstance(cached, dict) and cached.get("ff") == ff
+                and cached.get("mtime") == ff_mtime and cached.get("encoder") in
+                ("h264_vaapi", "h264_qsv", "libx264", "libopenh264")):
+            return cached["encoder"]
+    candidates = []
+    if sys.platform.startswith("linux"):
+        if os.path.exists("/dev/dri/renderD128"):
+            candidates.append("h264_vaapi")
+        candidates.append("h264_qsv")
+    elif IS_WIN:
+        candidates.append("h264_qsv")
+    candidates += ["libx264", "libopenh264"]
+    for encoder in candidates:
+        if encoder in skip:
+            continue
         try:
-            test = subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "color=s=320x240",
-                                   "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"],
-                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+            if encoder == "h264_vaapi":
+                cmd = [ff, "-v", "error", "-vaapi_device", "/dev/dri/renderD128",
+                       "-f", "lavfi", "-i", "color=s=320x240",
+                       "-vf", "format=nv12|vaapi,hwupload",
+                       "-frames:v", "1", "-c:v", "h264_vaapi", "-f", "null", "-"]
+            else:
+                cmd = [ff, "-v", "error", "-f", "lavfi", "-i", "color=s=320x240",
+                       "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"]
+            test = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
                                   creationflags=NO_WINDOW)
             if test.returncode == 0:
+                if not skip:
+                    try:
+                        os.makedirs(TOKEN_DIR, exist_ok=True)
+                        _save(cache_path, {"ff": ff, "mtime": ff_mtime, "encoder": encoder})
+                    except OSError:
+                        pass
                 return encoder
         except (OSError, subprocess.TimeoutExpired):
             pass
     return None
 
 
+def _prune_dash_root(root, vi, ai):
+    """Prune a single-period MPD to only the selected video (vi) and audio (ai) representations
+    so FFmpeg opens and seeks 2 streams instead of 8+. Returns True if pruned safely, else False."""
+    periods = root.findall("{*}Period")
+    if len(periods) != 1:
+        return False
+    period = periods[0]
+    v_items, a_items = [], []
+    for group in period.findall("{*}AdaptationSet"):
+        reps = group.findall("{*}Representation")
+        if not reps:
+            continue
+        # Only prune AdaptationSets using independent SegmentTemplate or SegmentBase (skip SegmentList)
+        for rep in reps:
+            if rep.find("{*}SegmentList") is not None or group.find("{*}SegmentList") is not None:
+                return False
+            data = {**group.attrib, **rep.attrib}
+            kind = data.get("contentType") or data.get("mimeType", "").split("/")[0]
+            if kind == "video":
+                v_items.append((group, rep))
+            elif kind == "audio":
+                a_items.append((group, rep))
+    if not (0 <= vi < len(v_items)):
+        return False
+    keep_v = v_items[vi][1]
+    keep_a = a_items[ai][1] if 0 <= ai < len(a_items) else None
+    if len(v_items) <= 1 and len(a_items) <= 1:
+        return False  # already minimal; nothing to prune
+    keep_set = {keep_v} | ({keep_a} if keep_a is not None else set())
+    for group in list(period.findall("{*}AdaptationSet")):
+        reps = group.findall("{*}Representation")
+        if not reps:
+            continue
+        # Check if this AdaptationSet holds video/audio reps we inspected
+        touched = False
+        for rep in list(reps):
+            data = {**group.attrib, **rep.attrib}
+            kind = data.get("contentType") or data.get("mimeType", "").split("/")[0]
+            if kind in ("video", "audio"):
+                touched = True
+                if rep not in keep_set:
+                    group.remove(rep)
+        if touched and not group.findall("{*}Representation"):
+            period.remove(group)
+    return True
+
+
+def _serve_dash_manifest(text, source, track_indices=None):
+    """Give FFmpeg a known-length MPD (optionally pruned to selected tracks) on loopback."""
+    import xml.etree.ElementTree as ET
+    m_ns = re.match(r"\s*(?:<\?xml[^>]*\?>\s*)?<MPD\b[^>]*\bxmlns=\"([^\"]+)\"", text)
+    if m_ns:
+        ET.register_namespace("", m_ns.group(1))
+    else:
+        ET.register_namespace("", "urn:mpeg:dash:schema:mpd:2011")
+    root = ET.fromstring(text)  # already validated as a finite MPD by _dash_duration
+    bases = root.findall("{*}BaseURL")
+    if not bases:
+        base = ET.Element("BaseURL")
+        root.insert(0, base)
+        bases = [base]
+    for base in bases:
+        base.text = urllib.parse.urljoin(source, (base.text or ".").strip())
+    pruned = False
+    if track_indices is not None:
+        pruned = _prune_dash_root(root, track_indices[0], track_indices[1])
+    payload = ET.tostring(root, encoding="utf-8")
+    route = "/" + secrets.token_urlsafe(24) + ".mpd"
+
+    class Manifest(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path != route:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dash+xml")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Manifest)
+    server.pruned = pruned
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}{route}"
+
+
 class _DashBuffer:
     """Start fetching before SetURI. Samsung probes the start and opens it again.
-    Both requests can read the same initial packets, without a second source fetch."""
-    def __init__(self, cmd):
+    Both requests can read the same initial packets, without a second source fetch.
+    Also indexes retained MPEG-TS PAT/PMT + video IDR keyframes by PTS so pause->resume
+    and short in-buffer skips serve directly from RAM in milliseconds."""
+    BLOCK_BYTES = 188 * 175   # 32,900 bytes (~32 KiB, exact multiple of 188-byte TS packets)
+    LOOKAHEAD_BLOCKS = 1024   # ~32 MiB ahead of active playback
+    HISTORY_BLOCKS = 1024     # ~32 MiB retained behind active playback for instant RAM seek/resume
+
+    def __init__(self, cmd, *, start_sec=0.0):
         self.cv = threading.Condition()
         self.blocks = {}
         self.end = 0
         self.consumed = 0
         self.closed = False
         self.finished = False
+        self.manifest_error = False
+        self.start_sec = float(start_sec or 0.0)
+        self._pat_pkt = None
+        self._pmt_pkt = None
+        self._pmt_pid = None
+        self._video_pid = None
+        self._ts_tail = b""
+        self.keyframes = []   # list of (pts_sec, block_index, byte_offset, pat_pmt_bytes)
         self.errors = tempfile.TemporaryFile()
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -966,24 +1298,124 @@ class _DashBuffer:
             raise
         threading.Thread(target=self._read, daemon=True).start()
 
+    def _index_block(self, blk_idx, chunk):
+        """Scan 188-byte TS packets in chunk to capture PAT, PMT, and video IDR keyframe PTS offsets."""
+        data = self._ts_tail + chunk
+        tail_len = len(self._ts_tail)
+        n = len(data)
+        i = 0
+        found = []
+        while i + 188 <= n:
+            if data[i] != 0x47:
+                nxt = data.find(0x47, i + 1)
+                if nxt < 0:
+                    i = n
+                    break
+                i = nxt
+                continue
+            pkt = data[i:i + 188]
+            pid = ((pkt[1] & 0x1F) << 8) | pkt[2]
+            pusi = bool(pkt[1] & 0x40)
+            afc = (pkt[3] >> 4) & 3
+            if pid == 0 and pusi and (afc & 1):
+                self._pat_pkt = pkt
+                if self._pmt_pid is None:
+                    p = 4 + (1 + pkt[4] if (afc & 2) else 0)
+                    if p < 188:
+                        p += 1 + pkt[p]  # pointer_field
+                        # PAT header is 8 bytes; program entries are 4 bytes each
+                        sec_end = min(184, p + 3 + (((pkt[p + 1] & 0x0F) << 8) | pkt[p + 2]) - 4) if p + 8 <= 188 else 0
+                        pos = p + 8
+                        while pos + 4 <= sec_end:
+                            prog_num = (pkt[pos] << 8) | pkt[pos + 1]
+                            if prog_num != 0:
+                                self._pmt_pid = ((pkt[pos + 2] & 0x1F) << 8) | pkt[pos + 3]
+                                break
+                            pos += 4
+            elif self._pmt_pid is not None and pid == self._pmt_pid and pusi and (afc & 1):
+                self._pmt_pkt = pkt
+                if self._video_pid is None:
+                    p = 4 + (1 + pkt[4] if (afc & 2) else 0)
+                    if p < 188:
+                        p += 1 + pkt[p]
+                        if p + 12 <= 188:
+                            sec_len = ((pkt[p + 1] & 0x0F) << 8) | pkt[p + 2]
+                            prog_info_len = ((pkt[p + 10] & 0x0F) << 8) | pkt[p + 11]
+                            sec_end = min(184, p + 3 + sec_len - 4)
+                            pos = p + 12 + prog_info_len
+                            while pos + 5 <= sec_end:
+                                stype = pkt[pos]
+                                epid = ((pkt[pos + 1] & 0x1F) << 8) | pkt[pos + 2]
+                                es_info_len = ((pkt[pos + 3] & 0x0F) << 8) | pkt[pos + 4]
+                                if stype in (0x1B, 0x24, 0x02):  # H.264 / HEVC / MPEG-2 video
+                                    self._video_pid = epid
+                                    break
+                                pos += 5 + es_info_len
+            elif (self._video_pid is not None and pid == self._video_pid and pusi
+                  and (afc & 2) and pkt[4] >= 1 and (pkt[5] & 0x40)
+                  and self._pat_pkt is not None and self._pmt_pkt is not None):
+                # Video packet with random_access_indicator + PUSI -> parse PES PTS
+                p = 4 + 1 + pkt[4]
+                if (afc & 1) and p + 14 <= 188 and pkt[p] == 0 and pkt[p + 1] == 0 and pkt[p + 2] == 1 \
+                        and (pkt[p + 7] & 0x80) and pkt[p + 8] >= 5:
+                    pts = (((pkt[p + 9] & 0x0E) << 29) | (pkt[p + 10] << 22) | ((pkt[p + 11] & 0xFE) << 14)
+                           | (pkt[p + 12] << 7) | (pkt[p + 13] >> 1)) / 90000.0
+                    blk_off = i - tail_len
+                    if blk_off >= 0:
+                        found.append((pts, blk_idx, blk_off, self._pat_pkt + self._pmt_pkt))
+            i += 188
+        self._ts_tail = data[i:]
+        return found
+
+    def find_ram_seek(self, target_sec):
+        """Return (kf_pts, block_index, byte_offset, pat_pmt_bytes) if target_sec is covered by
+        a retained independently-decodable keyframe in RAM, else None."""
+        target_sec = float(target_sec)
+        with self.cv:
+            if self.closed or not self.keyframes:
+                return None
+            best = None
+            for entry in self.keyframes:
+                pts, bidx, boff, hdrs = entry
+                if bidx not in self.blocks:
+                    continue
+                if pts <= target_sec + 1.0:
+                    best = entry
+                else:
+                    break
+            if best is None:
+                return None
+            pts, bidx, boff, hdrs = best
+            if target_sec - pts > 4.5:
+                return None
+            # Require at least one block present right at/after bidx
+            if bidx not in self.blocks:
+                return None
+            return best
+
     def _read(self):
         try:
             while True:
                 with self.cv:
-                    self.cv.wait_for(lambda: self.closed or self.end-self.consumed < 512)
+                    self.cv.wait_for(lambda: self.closed or self.end - self.consumed < self.LOOKAHEAD_BLOCKS)
                     if self.closed:
                         return
-                chunk = self.proc.stdout.read(188*350)
+                chunk = self.proc.stdout.read(self.BLOCK_BYTES)
                 if not chunk:
                     break
+                blk_idx = self.end
+                kfs = self._index_block(blk_idx, chunk)
                 with self.cv:
-                    self.blocks[self.end] = chunk
+                    self.blocks[blk_idx] = chunk
                     self.end += 1
+                    if kfs:
+                        self.keyframes.extend(kfs)
                     self.cv.notify_all()
             code = self.proc.wait()
             if not self.closed:
                 self.errors.seek(0)
                 errors = self.errors.read(8192)
+                self.manifest_error = bool(re.search(rb"unable to read (?:to )?manifest", errors, re.I))
                 status = re.findall(rb"HTTP (?:error )?([45]\d\d)", errors)
                 event("dash-eof", code=code, blocks=self.end, http=int(status[-1]) if status else 0)
                 if code:
@@ -995,9 +1427,9 @@ class _DashBuffer:
                 self.finished = True
                 self.cv.notify_all()
 
-    def prime(self):
+    def prime(self, min_blocks=3, timeout=12):
         with self.cv:
-            self.cv.wait_for(lambda: self.end >= 5 or self.finished, timeout=12)
+            self.cv.wait_for(lambda: self.end >= min_blocks or self.finished, timeout=timeout)
             event("dash-ready", blocks=self.end)
             return self.end > 0
 
@@ -1009,35 +1441,64 @@ class _DashBuffer:
             self.proc.kill()
         self.proc.wait()
 
-    def send(self, writer, stream_id):
-        index = 0
+    def send(self, writer, stream_id, start_index=0, start_offset=0, prefix=b"", seek_sec=0.0):
+        index = start_index
+        offset = start_offset
         sent = 0
+        first_logged = False
+        t0 = time.monotonic()
         try:
+            if prefix:
+                writer.write(prefix)
+                sent += len(prefix)
             while True:
                 with self.cv:
                     self.cv.wait_for(lambda: self.closed or self.finished or index < self.end)
                     if self.closed or _PUSH["stream"] != stream_id or index not in self.blocks:
                         break
                     chunk = self.blocks[index]
-                writer.write(chunk)
+                if offset:
+                    chunk = chunk[offset:]
+                    offset = 0
+                if chunk:
+                    writer.write(chunk)
+                    sent += len(chunk)
+                    if not first_logged:
+                        first_logged = True
+                        event("first-bytes", seek=seek_sec, ms=round((time.monotonic() - t0) * 1000, 1))
                 index += 1
-                sent += len(chunk)
                 with self.cv:
-                    self.consumed = max(self.consumed, index)
-                    self.blocks.pop(index-129, None)
-                    self.cv.notify_all()
                     if _PUSH["stream"] == stream_id:
-                        _PUSH.update(sent=sent, queued=max(0,self.end-index)*65800, last=time.monotonic())
+                        self.consumed = index
+                        evict = index - self.HISTORY_BLOCKS - 1
+                        if evict >= 0:
+                            self.blocks.pop(evict, None)
+                            if self.keyframes and self.keyframes[0][1] <= evict:
+                                self.keyframes = [k for k in self.keyframes if k[1] > evict]
+                        _PUSH.update(sent=sent, queued=max(0, self.end - index) * self.BLOCK_BYTES, last=time.monotonic())
+                    self.cv.notify_all()
         except OSError as exc:
             event("receiver-closed", errno=exc.errno, sent=sent)
             if _PUSH["stream"] == stream_id:
                 _PUSH["closed"] = time.monotonic()
 
 
-def _ffmpeg_hls_cmd(ff, url, hdrs=(), start_at=-1.0, *, dash=False, tracks=(0,0), encoder=None):
+def _ffmpeg_hls_cmd(ff, url, hdrs=(), start_at=-1.0, *, dash=False, tracks=(0,0), encoder=None,
+                    quality="best", src_height=0, fast_probe=True, burn=None):
     """Remux finite HLS or DASH to TS, preserving the TV's time origin."""
     cmd = [ff, "-v", "error", "-nostdin", "-rw_timeout", "12000000",
-           "-protocol_whitelist", "http,https,tcp,tls,crypto", "-f", "dash" if dash else "hls"]
+           "-protocol_whitelist", "http,https,tcp,tls,crypto"]
+    if fast_probe:
+        cmd += ["-probesize", "262144", "-analyzeduration", "500000"]
+    if burn:
+        if not encoder:
+            raise ValueError("No H.264 encoder for subtitles.")
+        if encoder == "h264_vaapi":
+            cmd += ["-vaapi_device", "/dev/dri/renderD128"]
+    elif dash and len(tracks) > 2 and tracks[2] and encoder == "h264_vaapi":
+        cmd += ["-vaapi_device", "/dev/dri/renderD128",
+                "-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi"]
+    cmd += ["-f", "dash" if dash else "hls"]
     if not dash:
         cmd += ["-allowed_extensions", "ALL", "-extension_picky", "0", "-seg_max_retry", "3"]
     ua = ""
@@ -1054,18 +1515,50 @@ def _ffmpeg_hls_cmd(ff, url, hdrs=(), start_at=-1.0, *, dash=False, tracks=(0,0)
     if start_at and start_at > 0.5:
         cmd += ["-ss", f"{start_at:.3f}"]
     cmd += ["-i", url, "-map", f"0:v:{tracks[0]}", "-map", f"0:a:{tracks[1]}?",
-            "-c", "copy", "-f", "mpegts",
+            "-c", "copy", "-f", "mpegts", "-mpegts_flags", "+resend_headers",
             "-muxdelay", "0", "-muxpreload", "0",
             "-flush_packets", "1"]
-    if dash and len(tracks) > 2:
-        if tracks[2] and encoder:
-            pixel = "nv12" if encoder == "h264_qsv" else "yuv420p"
-            cmd += ["-vf", f"scale=w=min(1920\\,iw):h=-2,format={pixel}",
-                    "-c:v", encoder, "-b:v", "5500k", "-g", "48"]
-            if encoder != "libopenh264":
+    if burn or (dash and len(tracks) > 2):
+        low_bw = (quality or "").lower() in ("wifi", "low", "720p", "480p", "360p")
+        env_br = os.environ.get("SLC_BITRATE_K", "").strip()
+        if low_bw:
+            max_w, max_h, v_br, v_max, a_br = 1280, 720, 1800, 2400, 128
+        else:
+            v_br = int(env_br) if env_br.isdigit() and 500 <= int(env_br) <= 20000 else 3200
+            max_w, max_h, v_max, a_br = 1920, 1080, int(v_br * 1.25), 128
+        need_scale = (src_height == 0) or (src_height > max_h)
+        if burn:
+            # libass needs software frames and absolute movie time. Restore the
+            # relative timestamps afterwards so the muxer adds the seek only once.
+            size = {"small": 15, "medium": 20, "large": 26}[burn]
+            path = LAST_CAPTIONS.replace("\\", "/").replace(":", "\\:").replace("'", "'\\\\\\''")
+            filters = [f"scale=w=min({max_w}\\,iw):h=-2"] if need_scale else []
+            if start_at > 0.5:
+                filters.append(f"setpts=PTS+{start_at:.3f}/TB")
+            filters.append(f"subtitles=filename='{path}':force_style='FontSize={size},Outline=1,Shadow=0'")
+            if start_at > 0.5:
+                filters.append(f"setpts=PTS-{start_at:.3f}/TB")
+            filters.append("format=nv12" if encoder in ("h264_qsv", "h264_vaapi") else "format=yuv420p")
+            if encoder == "h264_vaapi":
+                filters.append("hwupload")
+            cmd += ["-vf", ",".join(filters), "-c:v", encoder, "-b:v", f"{v_br}k",
+                    "-maxrate", f"{v_max}k", "-bufsize", f"{v_max}k", "-g", "48"]
+            if encoder in ("h264_qsv", "libx264"):
                 cmd += ["-preset", "veryfast"]
-        if tracks[3]:
-            cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "160k"]
+        elif tracks[2] and encoder:
+            if encoder == "h264_vaapi":
+                vf = f"format=nv12|vaapi,hwupload,scale_vaapi=w=min({max_w}\\,iw):h=-2" if need_scale else "format=nv12|vaapi,hwupload"
+                cmd += ["-vf", vf, "-c:v", "h264_vaapi",
+                        "-b:v", f"{v_br}k", "-maxrate", f"{v_max}k", "-bufsize", f"{v_max}k", "-g", "48"]
+            else:
+                pixel = "nv12" if encoder == "h264_qsv" else "yuv420p"
+                vf = f"scale=w=min({max_w}\\,iw):h=-2,format={pixel}" if need_scale else f"format={pixel}"
+                cmd += ["-vf", vf, "-c:v", encoder,
+                        "-b:v", f"{v_br}k", "-maxrate", f"{v_max}k", "-bufsize", f"{v_max}k", "-g", "48"]
+                if encoder != "libopenh264":
+                    cmd += ["-preset", "veryfast"]
+        if dash and len(tracks) > 3 and tracks[3]:
+            cmd += ["-c:a", "aac", "-ac", "2", "-b:a", f"{a_br}k"]
     if start_at and start_at > 0.5:
         cmd += ["-output_ts_offset", f"{start_at:.3f}"]
     cmd += ["pipe:1"]
@@ -1334,23 +1827,31 @@ def soap(control_url, action, inner, retries=3):
     ).encode("utf-8")
     last = None
     polling = action in ("GetTransportInfo", "GetPositionInfo")
+    interactive = action in ("Pause", "Play", "Seek", "Stop")
     if polling:
         retries = 1
-    for _ in range(retries):
+    elif interactive:
+        retries = min(retries, 2)
+    req_timeout = 2.5 if polling else (4.0 if interactive else 10)
+    for attempt in range(retries):
         try:
             req = urllib.request.Request(control_url, data=body, method="POST")
             req.add_header("Content-Type", 'text/xml; charset="utf-8"')
             req.add_header("SOAPAction", f'"{AVT}#{action}"')
-            with urllib.request.urlopen(req, timeout=2.5 if polling else 10) as r:
+            with urllib.request.urlopen(req, timeout=req_timeout) as r:
                 return r.read().decode("utf-8", "replace")
         except Exception as e:
             last = e
             if polling:
                 event("tv-state-timeout" if action == "GetTransportInfo" else "tv-position-timeout",
                       http=getattr(e, "code", 0))
-            elif _ + 1 < retries:
-                time.sleep(0.7)
+            elif attempt + 1 < retries:
+                time.sleep(0.25 if interactive else 0.6)
     raise last
+
+
+def _caption_url(url):
+    return urllib.parse.urljoin(url, "/captions.srt?v=" + hashlib.sha256(_caption).hexdigest()[:12])
 
 
 def _didl(url, title, upnp_class, protocol_info, duration=0.0):
@@ -1366,7 +1867,7 @@ def _didl(url, title, upnp_class, protocol_info, duration=0.0):
         f"<dc:title>{html.escape(title)}</dc:title>"
         f"<upnp:class>{upnp_class}</upnp:class>"
         f'<res protocolInfo="{protocol_info}"{dur_attr}>{html.escape(url)}</res>'
-        + (f'<sec:CaptionInfoEx sec:type="srt">{html.escape(urllib.parse.urljoin(url, "/captions.srt"))}</sec:CaptionInfoEx>'
+        + (f'<sec:CaptionInfoEx sec:type="srt">{html.escape(_caption_url(url))}</sec:CaptionInfoEx>'
            if _caption else "")
         + "</item></DIDL-Lite>"
     )
@@ -1387,7 +1888,7 @@ def set_and_play(control_url, url, title, duration=0.0):
     soap(control_url, "SetAVTransportURI",
          f"<InstanceID>0</InstanceID><CurrentURI>{html.escape(url)}</CurrentURI>"
          f"<CurrentURIMetaData>{html.escape(didl(url, title, duration=duration))}</CurrentURIMetaData>")
-    time.sleep(0.8)
+    time.sleep(0.35)
     log("Play ...")
     try:
         soap(control_url, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
@@ -1459,25 +1960,45 @@ def _tv_position_info(control_url):
         return {"pos": 0.0, "dur": 0.0}
 
 
+def _tv_mute_only(control_url):
+    rc = _rendering_url(control_url)
+    if not rc:
+        return False
+    try:
+        r2 = _soap_rc(rc, "GetMute", "<InstanceID>0</InstanceID><Channel>Master</Channel>")
+        mm = re.search(r"<CurrentMute>(\d+|true|false)</CurrentMute>", r2, re.I)
+        if mm:
+            return mm.group(1).lower() in ("1", "true")
+    except Exception:
+        pass
+    return False
+
+
 def _tv_volume_info(control_url):
     rc = _rendering_url(control_url)
     vol, muted = -1, False
     if not rc:
         return {"volume": vol, "muted": muted}
-    try:
-        r1 = _soap_rc(rc, "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>")
-        vm = re.search(r"<CurrentVolume>(\d+)</CurrentVolume>", r1)
-        if vm:
-            vol = int(vm.group(1))
-    except Exception:
-        pass
-    try:
-        r2 = _soap_rc(rc, "GetMute", "<InstanceID>0</InstanceID><Channel>Master</Channel>")
-        mm = re.search(r"<CurrentMute>(\d+|true|false)</CurrentMute>", r2, re.I)
-        if mm:
-            muted = mm.group(1).lower() in ("1", "true")
-    except Exception:
-        pass
+    from concurrent.futures import ThreadPoolExecutor
+    def _get_vol():
+        try:
+            r1 = _soap_rc(rc, "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>")
+            vm = re.search(r"<CurrentVolume>(\d+)</CurrentVolume>", r1)
+            return int(vm.group(1)) if vm else -1
+        except Exception:
+            return -1
+    def _get_mute():
+        try:
+            r2 = _soap_rc(rc, "GetMute", "<InstanceID>0</InstanceID><Channel>Master</Channel>")
+            mm = re.search(r"<CurrentMute>(\d+|true|false)</CurrentMute>", r2, re.I)
+            return mm.group(1).lower() in ("1", "true") if mm else False
+        except Exception:
+            return False
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fv = ex.submit(_get_vol)
+        fm = ex.submit(_get_mute)
+        vol = fv.result()
+        muted = fm.result()
     return {"volume": vol, "muted": muted}
 
 
@@ -1547,7 +2068,7 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
         def _send_live_headers(self, seek_sec=0.0):
             self.send_response(200)
             if _caption:
-                self.send_header("CaptionInfo.sec", urllib.parse.urljoin(self.server.caption_base, "/captions.srt"))
+                self.send_header("CaptionInfo.sec", _caption_url(self.server.caption_base))
             self.send_header("Content-Type", MIME)
             self.send_header("transferMode.dlna.org", "Streaming")
             if is_vod and duration > 0:
@@ -1575,7 +2096,8 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                 self.send_error(404)
                 return True
             self.send_response(200)
-            self.send_header("Content-Type", "application/x-subrip")
+            self.send_header("Content-Type", "application/x-subrip; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(_caption)))
             self.end_headers()
             if self.command == "GET":
@@ -1599,33 +2121,53 @@ def make_handler(target, quality, sl_flags, extra_sl=(), tv="", hold=0.0, hold_r
                 return
             if self._serve_caption():
                 return
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             tsr_raw = self.headers.get("TimeSeekRange.dlna.org", "")
             tsr = _parse_time_seek(tsr_raw)
             seek_sec = max(0.0, min(tsr, max(0.0, duration - 1.0))) if (tsr is not None and duration > 0) else 0.0
             log(f"TV connected ({self.client_address[0]}) -> streamlink target: {_redact_url(target)} "
                 + (f"(VOD seek={seek_sec:.1f}s/{duration:.0f}s{(' hdr=' + tsr_raw) if tsr_raw else ''})"
                    if (is_vod and duration > 0) else f"(continuous live, hold={_hold():.0f}s)"))
-            self._send_live_headers(seek_sec=seek_sec)
             stream_id = time.monotonic_ns()
             _PUSH.update(stream=stream_id, last=time.monotonic(), failed=False, closed=0,
                          sent=0, media=0.0, queued=0, since=time.monotonic())
-            event("stream-open", seek=seek_sec, duration=duration)
             if getattr(self.server, "dash_buffer", None):
+                start_index, start_offset, prefix = 0, 0, b""
+                ram_hit = False
+                resp_seek = seek_sec
                 with self.server.dash_lock:
                     buf = self.server.dash_buffer
                     prepared = self.server.prepared
-                    if prepared and abs(prepared[0]-seek_sec) < 1:
+                    if prepared and abs(prepared[0] - seek_sec) < 1.5:
                         buf.close()
                         self.server.dash_buffer = buf = prepared[1]
                         self.server.dash_seek = seek_sec
                         self.server.prepared = None
-                    elif (self.server.dash_seek != seek_sec or buf.consumed > 128
-                          or (buf.finished and not buf.end)):
-                        buf.close()
-                        buf = self.server.dash_buffer = _DashBuffer(direct_cmd_fn(seek_sec))
-                        self.server.dash_seek = seek_sec
-                buf.send(self.wfile, stream_id)
+                    elif (abs(self.server.dash_seek - seek_sec) < 0.5
+                          and 0 in buf.blocks and not (buf.finished and not buf.end)):
+                        pass  # replay opening packets (e.g. Samsung probe -> playback at same seek_sec)
+                    else:
+                        # Check if requested seek/reconnect (e.g. pause->resume or ±10s/±30s skip)
+                        # falls inside our PTS/IDR-indexed RAM ring buffer!
+                        hit = buf.find_ram_seek(seek_sec) if seek_sec > 0.5 else None
+                        if hit is not None:
+                            kf_pts, start_index, start_offset, prefix = hit
+                            resp_seek = kf_pts
+                            ram_hit = True
+                        else:
+                            buf.close()
+                            buf = self.server.dash_buffer = _DashBuffer(direct_cmd_fn(seek_sec), start_sec=seek_sec)
+                            self.server.dash_seek = seek_sec
+                self._send_live_headers(seek_sec=resp_seek)
+                event("stream-open", seek=seek_sec, duration=duration, ram=1 if ram_hit else 0)
+                buf.send(self.wfile, stream_id, start_index=start_index,
+                         start_offset=start_offset, prefix=prefix, seek_sec=seek_sec)
                 return
+            self._send_live_headers(seek_sec=seek_sec)
+            event("stream-open", seek=seek_sec, duration=duration)
             # DLNA-faithful robustness, in two parts:
             #  (1) ONE HTTP response kept open indefinitely; a READER thread RESPAWNS streamlink
             #      across its restarts instead of ending the response when the source hiccups.
@@ -3015,12 +3557,16 @@ def _keep_awake(why):
         if exe and _holding([exe, "-i", "-w", str(os.getpid())]):
             held.append("caffeinate")
     else:
-        # logind's lock covers a suspend asked by anyone but this same user; tail exits with this
+        # logind's lock covers suspend + lid-close when permitted; tail exits with this
         # process, and the lock with it.
         inh, tail = shutil.which("systemd-inhibit"), shutil.which("tail")
-        if inh and tail and _holding([inh, "--what=sleep", "--who=Streaming LAN Cast", f"--why={why}",
-                                      "--mode=block", tail, f"--pid={os.getpid()}", "-f", "/dev/null"]):
-            held.append("logind")
+        if inh and tail:
+            if _holding([inh, "--what=sleep:handle-lid-switch", "--who=Streaming LAN Cast", f"--why={why}",
+                         "--mode=block", tail, f"--pid={os.getpid()}", "-f", "/dev/null"]):
+                held.append("logind+lid")
+            elif _holding([inh, "--what=sleep", "--who=Streaming LAN Cast", f"--why={why}",
+                           "--mode=block", tail, f"--pid={os.getpid()}", "-f", "/dev/null"]):
+                held.append("logind")
         # The desktop decides its own idle suspend, so it is asked too, through whichever interface
         # it serves: GNOME's and KDE's hold off the suspend alone, the screensaver's holds off the
         # screen's timers as well. The request lives as long as this connection to the session bus.
@@ -3054,7 +3600,7 @@ def _keep_awake(why):
                 unwrap_msg(conn.send_and_get_reply(new_method_call(
                     a, "Inhibit", "ss", ("Streaming LAN Cast", why)), timeout=3))
                 held.append("screensaver")
-            if held and held[-1] != "logind":
+            if held and held[-1] not in ("logind", "logind+lid"):
                 _AWAKE["conn"] = conn      # the desktop's request lasts while this connection is open
             else:
                 conn.close()
@@ -3062,6 +3608,296 @@ def _keep_awake(why):
             log(f"awake: session bus request failed: {type(e).__name__}: {str(e)[:60]}")
     _AWAKE["held"] = held
     return " + ".join(held)
+
+
+# --- Phone remote helpers: token, LAN access, media probe, lid-awake guard ---
+_REMOTE_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#10151d"/>'
+    '<path d="M12 24V16a4 4 0 0 1 4-4h32a4 4 0 0 1 4 4v26a4 4 0 0 1-4 4H36" '
+    'fill="none" stroke="#5eead4" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>'
+    '<path d="M12 32a18 18 0 0 1 18 18M12 40a10 10 0 0 1 10 10" '
+    'fill="none" stroke="#5eead4" stroke-width="4.2" stroke-linecap="round"/>'
+    '<circle cx="14" cy="48" r="2.5" fill="#5eead4"/>'
+    '</svg>'
+)
+
+_REMOTE_MANIFEST = json.dumps({
+    "name": "LAN Cast Remote",
+    "short_name": "LAN Cast",
+    "start_url": "/remote",
+    "scope": "/remote",
+    "display": "standalone",
+    "background_color": "#0f141b",
+    "theme_color": "#0f141b",
+    "icons": [{"src": "/remote/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+})
+
+
+def load_or_create_remote_token(rotate=False):
+    """Dedicated per-install secret for the phone web remote (separate from the main
+    extension/admin token so the phone can never call /quit or arbitrary /cast)."""
+    if not rotate:
+        try:
+            with open(REMOTE_TOKEN_FILE, encoding="utf-8") as f:
+                tok = f.read().strip()
+            if tok:
+                return tok
+        except OSError:
+            pass
+    tok = secrets.token_hex(16)
+    try:
+        os.makedirs(TOKEN_DIR, exist_ok=True)
+        fd = os.open(REMOTE_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(tok)
+    except OSError as e:
+        log(f"remote token persist failed: {type(e).__name__}: {e}")
+    return tok
+
+
+def _is_private_client(ip_str):
+    """True only for loopback, RFC1918 LAN, link-local, ULA, or Tailscale CGNAT (100.64/10)."""
+    if not ip_str:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str.split("%", 1)[0])
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        if addr.is_loopback or addr.is_private or addr.is_link_local:
+            return True
+        if isinstance(addr, ipaddress.IPv4Address):
+            if addr in ipaddress.IPv4Network("100.64.0.0/10"):
+                return True
+        return False
+    except ValueError:
+        return False
+
+
+def _strip_host_port(host_hdr):
+    raw = (host_hdr or "").strip()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end].lower() if end != -1 else raw.lower()
+    return raw.split(":", 1)[0].lower()
+
+
+def _remote_host_ok(host_hdr, allow_lan=False):
+    """Validate Host header to defeat DNS rebinding while permitting local LAN / Tailscale."""
+    host = _strip_host_port(host_hdr)
+    if not host:
+        return False
+    remote = os.environ.get("SLC_SERVE_HOST", "").strip().lower()
+    if host in ("127.0.0.1", "localhost", "::1") or (remote and host == remote):
+        return True
+    if not allow_lan:
+        return False
+    if _is_private_client(host):
+        return True
+    if host.endswith(".local") or host.endswith(".ts.net"):
+        return bool(re.match(r"^[a-z0-9][a-z0-9.-]{0,250}$", host))
+    return False
+
+
+def _best_lan_ip(prefer_tv=""):
+    if prefer_tv:
+        ip = lan_ip(prefer_tv)
+        if ip and not ip.startswith("127."):
+            return ip
+    cands = [ip for ip in _candidate_source_ips() if ip and not ip.startswith("127.")]
+    return cands[0] if cands else "127.0.0.1"
+
+
+def _probe_media_expired(url, hdrs=()):
+    """Lightweight check before phone reconnect. Returns 'expired' only on confirmed
+    HTTP 401/403/410 from upstream; returns 'ok' otherwise so transient errors never block."""
+    if not url or not url.startswith(("http://", "https://")):
+        return "ok"
+    req_headers = {"Range": "bytes=0-63"}
+    for k, v in _parse_hdr_pairs(hdrs).items():
+        if k.lower() in ("referer", "origin", "user-agent", "cookie"):
+            req_headers[k] = v
+    req_headers.setdefault("User-Agent", "Mozilla/5.0")
+    try:
+        req = urllib.request.Request(url, headers=req_headers, method="GET")
+        with urllib.request.urlopen(req, timeout=4) as r:
+            r.read(64)
+            return "ok"
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 410):
+            return "expired"
+        return "ok"
+    except Exception:
+        return "ok"
+
+
+def save_last_cast(rec, *, required=False):
+    """Persist the reconnectable cast snapshot owner-only (0600)."""
+    try:
+        os.makedirs(TOKEN_DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=TOKEN_DIR)
+        try:
+            if not IS_WIN:
+                os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(rec, f, ensure_ascii=False)
+            os.replace(tmp, LAST_CAST_FILE)
+        finally:
+            _safe_unlink(tmp)
+    except OSError as e:
+        log(f"save_last_cast failed: {type(e).__name__}: {e}")
+        if required:
+            raise
+
+
+def load_last_cast():
+    try:
+        with open(LAST_CAST_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+class AwakeGuard:
+    """Server-owned stay-awake lock (including Linux lid-switch inhibit) so the laptop
+    stays reachable for phone control while casting and through a post-disconnect
+    reconnect window, then cleanly releases on Stop or timeout."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = None
+        self._win_stop = None
+        self._active = False
+        self._lid_protected = False
+        self._mode = ""
+        self._reason = ""
+        atexit.register(self.release)
+
+    def acquire(self, why="Casting to TV"):
+        with self._lock:
+            self._reason = why
+            if self._active:
+                if self._proc is None or self._proc.poll() is None:
+                    return self._mode
+                self._active = False
+                self._proc = None
+                self._lid_protected = False
+                self._mode = ""
+            if IS_WIN:
+                ev = threading.Event()
+                ready = threading.Event()
+                ok_box = [False]
+
+                def _win_hold():
+                    try:
+                        import ctypes
+                        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+                        if ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED):
+                            ok_box[0] = True
+                        ready.set()
+                        ev.wait()
+                        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+                    except Exception:
+                        ready.set()
+
+                threading.Thread(target=_win_hold, daemon=True).start()
+                ready.wait(timeout=1.5)
+                if ok_box[0]:
+                    self._win_stop = ev
+                    self._active = True
+                    self._lid_protected = False
+                    self._mode = "windows-system"
+                return self._mode
+            if sys.platform == "darwin":
+                exe = shutil.which("caffeinate")
+                if exe:
+                    try:
+                        p = subprocess.Popen([exe, "-i"], stdin=subprocess.PIPE,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        time.sleep(0.15)
+                        if p.poll() is None:
+                            self._proc = p
+                            self._active = True
+                            self._lid_protected = False
+                            self._mode = "caffeinate"
+                    except OSError:
+                        pass
+                return self._mode
+            # Linux: prefer sleep:handle-lid-switch so closing the lid does not suspend.
+            inh = shutil.which("systemd-inhibit")
+            cat = shutil.which("cat")
+            if inh and cat:
+                for what, mode, lid_ok in (
+                    ("sleep:handle-lid-switch", "logind+lid", True),
+                    ("sleep", "logind", False),
+                ):
+                    try:
+                        p = subprocess.Popen(
+                            [inh, f"--what={what}", "--who=Streaming LAN Cast",
+                             f"--why={why}", "--mode=block", cat],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        time.sleep(0.18)
+                        if p.poll() is None:
+                            self._proc = p
+                            self._active = True
+                            self._lid_protected = lid_ok
+                            self._mode = mode
+                            log(f"awake-guard: acquired ({mode})")
+                            return self._mode
+                    except OSError:
+                        continue
+            return self._mode
+
+    def release(self):
+        with self._lock:
+            was_active = self._active
+            self._active = False
+            self._lid_protected = False
+            self._mode = ""
+            self._reason = ""
+            if self._win_stop is not None:
+                try:
+                    self._win_stop.set()
+                except Exception:
+                    pass
+                self._win_stop = None
+            p = self._proc
+            self._proc = None
+            if p is not None:
+                try:
+                    if p.stdin:
+                        p.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    p.terminate()
+                    p.wait(timeout=1.5)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+            if was_active:
+                log("awake-guard: released")
+
+    def status(self, standby_until=0.0):
+        with self._lock:
+            alive = self._active and (self._proc is None or self._proc.poll() is None)
+            if self._active and not alive:
+                self._active = False
+                self._lid_protected = False
+                self._mode = ""
+            rem = max(0, int(round(standby_until - time.time()))) if standby_until else 0
+            return {
+                "active": alive,
+                "lid_protected": bool(alive and self._lid_protected),
+                "mode": self._mode if alive else "",
+                "platform": "windows" if IS_WIN else ("macos" if sys.platform == "darwin" else "linux"),
+                "standby_remaining": rem if alive else 0,
+            }
 
 
 def _cast_connect(host, port, uuid, model, name, timeout=15):
@@ -3134,7 +3970,7 @@ def _refresh_ytdlp_loop():
         time.sleep(24 * 3600)
 
 
-def serve_control(port):
+def create_control_servers(port, remote_port=None, start_bg=True):
     self_script = os.path.abspath(__file__)
     _rotate_log_on_version_change()   # a helper update starts a fresh log (old one -> LOGFILE.old)
     TOKEN = load_or_create_token()
@@ -3145,8 +3981,17 @@ def serve_control(port):
             f"(chmod 600 {TOKEN_FILE}) and restart.")
         raise SystemExit(1)
     log("pairing token loaded")   # never log the full secret
+    remote_token = {"val": load_or_create_remote_token()}
+    awake_guard = AwakeGuard()
 
     state = _empty_cast_state()  # current cast (for /status + relaunch)
+    last_cast = load_last_cast()  # full reconnect snapshot (kept server-side, never exposes headers/media)
+    was_casting = {"v": False}
+    standby = {"until": 0.0, "cap": 0.0}
+    pair_pin = {"code": "", "expires": 0.0}
+    pair_fails = {}              # client_ip -> [timestamps]
+    ext_seen = {"at": 0.0}       # last extension heartbeat on /tv/info?ext=1
+    pending_ep = {"id": 0, "action": "", "ts": 0.0}
     grace = {"until": 0.0}  # during a quality re-cast the proxy briefly looks dead; don't drop state then
     stopping = {"until": 0.0}  # during a clean Stop, report idle while --stop tears the proxy down (SOAP-then-kill)
     epoch = {"n": 0}           # bumped each (re)cast so a stale title worker can detect it's outdated
@@ -3155,6 +4000,25 @@ def serve_control(port):
     dvr_state = {"urls": [], "told": False}   # the current cast's recording, once the extension names one
     _auto_seek = {"until": 0.0, "done": True}  # auto-jump fresh DLNA VOD to Chrome player position on first /ping
     _state_lock = threading.Lock()  # serialize all state read-modify-write (ThreadingHTTPServer = parallel handlers)
+    _tv_cv = threading.Condition()  # coalesce /tv/info polls + prioritize user commands ahead of background polls
+    _tv_cache = {
+        "pid": None, "epoch": 0, "gen": 0, "at": 0.0, "vol_at": 0.0, "cmd_wall": 0.0,
+        "state": "", "pos": 0.0, "dur": 0.0, "volume": -1, "muted": False,
+        "inflight": False, "vol_inflight": False, "cmd_waiters": 0,
+    }
+
+    def _tv_cache_reset(pid=None, ep=0):
+        with _tv_cv:
+            _tv_cache.update(pid=pid, epoch=ep, gen=_tv_cache["gen"] + 1,
+                             at=0.0, vol_at=0.0, cmd_wall=0.0,
+                             state="", pos=0.0, dur=0.0, volume=-1, muted=False)
+            _tv_cv.notify_all()
+
+    def _write_ctl(req):
+        tmp = PROXY_CTL_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(req, f)
+        os.replace(tmp, PROXY_CTL_FILE)
 
     # recover an in-flight cast after a --serve restart (crash / code update / reboot of just the server)
     _saved = load_cast_state()
@@ -3169,6 +4033,8 @@ def serve_control(port):
             if k in _saved:                       # round-trip explicit values, incl. device=""
                 state[k] = _saved[k]
         grace["until"] = max(grace["until"], time.time() + 10)   # re-arm so first /status won't clear it
+        was_casting["v"] = True
+        awake_guard.acquire(f"Casting to {state.get('name') or state.get('device') or 'TV'}")
         log(f"recovered cast state: {state['name'] or state['device']} <- {state['url']}")
     else:
         clear_cast_state()   # stale state from a proxy that already exited
@@ -3269,10 +4135,802 @@ def serve_control(port):
 
     def relaunch_current(u, d, qy, media, headers, kind="dlna", cast=None, title=""):
         """Re-cast the given stream at quality qy (snapshot args, not live state reads)."""
-        return _spawn_proxy(build_cast_args(u, d, qy, media, kind, cast, title,
-                                            dvr=dvr_state["urls"]), headers)
+        extra = build_cast_args(u, d, qy, media, kind, cast, title, last_cast.get("src_kind", ""),
+                                last_cast.get("src_vod", False), last_cast.get("src_ll", False), dvr=dvr_state["urls"])
+        if last_cast.get("has_captions") and os.path.isfile(LAST_CAPTIONS):
+            with open(LAST_CAPTIONS, "rb") as file:
+                _stage_subtitles(extra, last_cast.get("subtitles", {"mode": "native"}), file.read(SUBTITLE_BODY_LIMIT))
+        last_cast["quality"] = qy
+        save_last_cast(last_cast)
+        return _spawn_proxy(extra, headers)
 
-    class CtrlHandler(http.server.BaseHTTPRequestHandler):
+    def _checkpoint_for(url):
+        if not url:
+            return {}
+        return _load(HISTORY).get(_key(url), {}) or {}
+
+    def _last_cast_summary_locked():
+        if not last_cast or not (last_cast.get("url") or last_cast.get("media")):
+            return {"available": False}
+        cp = _checkpoint_for(last_cast.get("url", ""))
+        pos = float(cp.get("pos") or last_cast.get("pos") or 0.0)
+        dur = float(cp.get("dur") or last_cast.get("dur") or 0.0)
+        return {
+            "available": True,
+            "title": last_cast.get("title") or last_cast.get("name") or "Last video",
+            "name": last_cast.get("name") or last_cast.get("device") or "",
+            "device": last_cast.get("device") or "",
+            "kind": last_cast.get("kind") or "dlna",
+            "pos": pos,
+            "dur": dur,
+            "end_reason": last_cast.get("end_reason") or "",
+            "ended_at": float(last_cast.get("ended_at") or 0.0),
+            "started_at": float(last_cast.get("started_at") or 0.0),
+            "has_captions": bool(last_cast.get("has_captions")),
+            "subtitle_revision": last_cast.get("subtitles", {}).get("revision", ""),
+            "subtitle_count": len(last_cast.get("subtitles", {}).get("tracks", [])),
+            "subtitle_mode": last_cast.get("subtitles", {}).get("mode", "native"),
+        }
+
+    def _sync_cast_liveness_locked():
+        """Compute active cast state, reconcile orphan proxies, and arm the post-disconnect
+        standby awake window whenever an active cast drops unexpectedly."""
+        now = time.time()
+        if now < stopping["until"]:
+            alive = False
+            snap = {k: _empty_cast_state()[k] for k in _CAST_SNAP_FIELDS}
+            return alive, snap
+        alive = proxy_alive() or now < grace["until"]
+        if alive and not state.get("url") and now >= grace["until"]:
+            kill_previous_proxy()
+            try:
+                os.remove(PIDFILE)
+            except OSError:
+                pass
+            alive = False
+        if alive:
+            was_casting["v"] = True
+            standby["until"] = 0.0
+            standby["cap"] = 0.0
+        else:
+            if was_casting["v"]:
+                was_casting["v"] = False
+                if last_cast:
+                    cp = _checkpoint_for(last_cast.get("url", ""))
+                    if cp.get("pos"):
+                        last_cast["pos"] = float(cp["pos"])
+                    if cp.get("dur"):
+                        last_cast["dur"] = float(cp["dur"])
+                    reason = "disconnected"
+                    try:
+                        with open(PROXY_ENDED_FILE, encoding="utf-8") as _ef:
+                            _ed = json.load(_ef)
+                        if now - float(_ed.get("ts", 0)) < 120:
+                            reason = "completed"
+                    except Exception:
+                        pass
+                    if reason == "disconnected":
+                        try:
+                            with open(PROXY_ERR_FILE, encoding="utf-8") as _ef:
+                                _pe = json.load(_ef)
+                            if now - float(_pe.get("ts", 0)) < 90 and _pe.get("code") in (401, 403, 410):
+                                reason = "expired"
+                        except Exception:
+                            pass
+                    last_cast["ended_at"] = now
+                    last_cast["end_reason"] = reason
+                    save_last_cast(last_cast)
+                # Keep laptop awake for a reconnect window so the user can reconnect from their phone.
+                standby["until"] = now + STANDBY_AWAKE_SECS
+                standby["cap"] = now + STANDBY_MAX_SECS
+                awake_guard.acquire("Waiting for phone remote reconnect")
+            state.update(_empty_cast_state())
+            clear_cast_state()
+        snap = {k: state[k] for k in _CAST_SNAP_FIELDS}
+        return alive, snap
+
+    def _ensure_pair_pin():
+        now = time.time()
+        if not pair_pin["code"] or now >= pair_pin["expires"] - 60:
+            pair_pin["code"] = f"{secrets.randbelow(1000000):06d}"
+            pair_pin["expires"] = now + 600
+        return pair_pin["code"], pair_pin["expires"]
+
+    def _do_stop():
+        trace.update(pid=None, start=0.0)
+        event("manual-stop")
+        _safe_unlink(CAPTIONS)
+        _safe_unlink(PROXY_ERR_FILE)
+        _safe_unlink(PROXY_ENDED_FILE)
+        _safe_unlink(PROXY_STATE_FILE)
+        _tv_cache_reset()
+        with _state_lock:
+            epoch["n"] += 1
+            was_casting["v"] = False
+            standby["until"] = 0.0
+            standby["cap"] = 0.0
+            if last_cast:
+                cp = _checkpoint_for(last_cast.get("url", ""))
+                if cp.get("pos"):
+                    last_cast["pos"] = float(cp["pos"])
+                if cp.get("dur"):
+                    last_cast["dur"] = float(cp["dur"])
+                last_cast["ended_at"] = time.time()
+                last_cast["end_reason"] = "stopped"
+                save_last_cast(last_cast)
+            dev = state.get("device") or ""
+            kind = state.get("kind", "dlna")
+            cinfo = state.get("cast") or {}
+            pid = _read_pidfile()
+            state.update(_empty_cast_state())
+            grace["until"] = 0
+            clear_cast_state()
+            stopping["until"] = time.time() + 6
+            argv = ["--stop"]
+            if dev:
+                argv += ["--tv", dev]
+            if kind == "cast":
+                argv += ["--cast"]
+                if cinfo.get("port"):
+                    argv += ["--cast-port", str(cinfo["port"])]
+                if cinfo.get("uuid"):
+                    argv += ["--cast-uuid", cinfo["uuid"]]
+                if cinfo.get("name"):
+                    argv += ["--cast-name", cinfo["name"]]
+                if cinfo.get("model"):
+                    argv += ["--cast-model", cinfo["model"]]
+            if kind == "dlna" and cinfo.get("control_url"):
+                argv += ["--dlna-control", cinfo["control_url"]]
+            if pid is not None:
+                argv += ["--kill-pid", str(pid)]
+            launch(argv)
+        awake_guard.release()
+        return {"ok": True, "stopped": True}
+
+    def _current_subtitles_locked():
+        # Migrate old single-sidecar snapshots only when the editor opens.
+        if "subtitles" not in last_cast:
+            tracks = []
+            if last_cast.get("has_captions"):
+                try:
+                    with open(LAST_CAPTIONS, encoding="utf-8-sig") as file:
+                        tracks.append(_subtitle_track({"text": file.read(SUBTITLE_LIMIT)}))
+                except (ValueError, OSError):
+                    pass
+            last_cast["subtitles"] = _subtitle_catalog({"tracks": tracks, "selected": len(tracks)-1})
+        return last_cast["subtitles"]
+
+    def _save_subtitles_offline(edits, revision):
+        with _state_lock:
+            if (not revision or revision != last_cast.get("subtitles", {}).get("revision")
+                    or proxy_alive() or time.time() < grace["until"]):
+                return 409, {"ok": False, "error": "Playback changed. Reload the tracks first."}
+            data = _subtitle_output(edits, last_cast.get("kind"), last_cast.get("media"),
+                                    last_cast.get("src_kind"), last_cast.get("src_vod"))
+            if data:
+                _write_subtitle(LAST_CAPTIONS, data)
+            else:
+                _safe_unlink(LAST_CAPTIONS)
+            updated = dict(last_cast, subtitles=edits, has_captions=bool(data))
+            save_last_cast(updated, required=True)
+            last_cast.update(updated)
+            epoch["n"] += 1
+            return 200, {"ok": True}
+
+    def _do_reconnect(from_start=False, explicit_t=None, edits=None, revision=None):
+        with _state_lock:
+            current_epoch = epoch["n"]
+            lc = dict(last_cast) if last_cast else {}
+            if edits is not None and (not revision or revision != lc.get("subtitles", {}).get("revision")):
+                return 409, {"ok": False, "error": "The video or subtitles changed. Reload the tracks first."}
+            currently_alive = proxy_alive()
+            if edits is not None and (not currently_alive or time.time() < stopping["until"]):
+                return 409, {"ok": False, "error": "Playback stopped. Save your changes for resume."}
+            cur_kind = state.get("kind", lc.get("kind", "dlna"))
+            cur_dev = state.get("device") or lc.get("device") or ""
+            cur_cinfo = dict(state.get("cast") or lc.get("cast") or {})
+        if not lc or not (lc.get("url") or lc.get("media")):
+            return 400, {"ok": False, "reason": "no_last_cast", "error": "No recent video to reconnect. Start one from the laptop first."}
+        device = lc.get("device") or ""
+        kind = lc.get("kind") or "dlna"
+        cinfo = dict(lc.get("cast") or {})
+        catalog = edits if edits is not None else lc.get("subtitles")
+        if catalog:
+            data = _subtitle_output(catalog, kind, lc.get("media", ""), lc.get("src_kind", ""), lc.get("src_vod"))
+        pinned = os.environ.get("SLC_RENDERER_URL")
+        if pinned and device != urllib.parse.urlparse(pinned).hostname:
+            return 400, {"ok": False, "reason": "tv_unreachable", "error": "Configured TV address changed."}
+
+        # Determine resume position: live TV pos -> checkpoint -> saved pos.
+        resume_pos = 0.0
+        if not from_start:
+            if explicit_t is not None:
+                resume_pos = max(0.0, float(explicit_t))
+            else:
+                live_pos = None
+                if currently_alive and cur_kind == "dlna" and cur_dev:
+                    live_ctrl = cur_cinfo.get("control_url") or _dlna_control_for(cur_dev, "")
+                    if live_ctrl:
+                        try:
+                            info = _tv_position_info(live_ctrl)
+                            if info.get("pos") or info.get("dur"):
+                                live_pos = float(info.get("pos") or 0.0)
+                        except Exception:
+                            live_pos = None
+                if currently_alive and cur_kind == "cast":
+                    snap = _load(PROXY_STATE_FILE)
+                    if snap.get("pid") and snap["pid"] == _read_pidfile():
+                        live_pos = float(snap.get("pos") or 0)
+                cp = _checkpoint_for(lc.get("url", ""))
+                pos = live_pos or float(cp.get("pos") or lc.get("pos") or 0.0)
+                dur = float(cp.get("dur") or lc.get("dur") or 0.0)
+                if edits is not None:
+                    resume_pos = max(0.0, live_pos if live_pos is not None else pos)
+                elif dur > 30 and pos >= dur - 8:
+                    resume_pos = max(0.0, dur - 20.0)
+                elif pos > 5:
+                    resume_pos = max(0.0, pos - 3.0)
+                else:
+                    resume_pos = max(0.0, live_pos if live_pos is not None else pos)
+
+        # Verify target TV reachability before killing/relaunching.
+        if kind == "dlna":
+            ctrl = _dlna_control_for(device, cinfo.get("control_url", ""))
+            if not ctrl:
+                try:
+                    _refresh_devices()
+                except Exception:
+                    pass
+                dev_ref = peek_device_by_host(device, "dlna")
+                ctrl = (dev_ref or {}).get("control_url") or _dlna_control_for(device, "")
+            if not ctrl:
+                event("phone-reconnect-tv-unreachable")
+                return 503, {"ok": False, "reason": "tv_unreachable",
+                             "error": "TV is not responding on the network. Make sure it is powered on, then try again."}
+            cinfo["control_url"] = ctrl
+
+        # Pre-check direct media freshness; try fallback playlists if the primary expired.
+        media = lc.get("media") or ""
+        headers = list(lc.get("headers") or [])
+        fallbacks = list(lc.get("fallbacks") or [])
+        if media:
+            if _probe_media_expired(media, headers) == "expired":
+                chosen = ""
+                for fb in fallbacks:
+                    if _probe_media_expired(fb, headers) != "expired":
+                        chosen = fb
+                        break
+                if not chosen:
+                    event("phone-reconnect-expired")
+                    return 410, {
+                        "ok": False,
+                        "reason": "source_expired",
+                        "error": "This video's stream link expired. Open the laptop, refresh the page, and cast again.",
+                    }
+                media = chosen
+                fallbacks = [fb for fb in fallbacks if fb != chosen]
+
+        extra = build_cast_args(
+            lc.get("url", ""), device, lc.get("quality", "best"), media, kind, cinfo,
+            lc.get("title", ""), lc.get("src_kind", ""), bool(lc.get("src_vod")),
+            bool(lc.get("src_ll")), fallbacks=fallbacks, dvr=lc.get("dvr") or None,
+            start_at=resume_pos, meta=bool(lc.get("meta")), thumb=lc.get("thumb", ""),
+            others=bool(lc.get("others")), awake=bool(lc.get("awake", True)),
+        )
+        with _state_lock:
+            # A different phone, a new episode or Stop may have won during the probes.
+            if epoch["n"] != current_epoch or (edits is not None and currently_alive and not proxy_alive()):
+                return 409, {"ok": False, "error": "Playback changed. Reload the tracks first."}
+            if catalog:
+                _stage_subtitles(extra, catalog, data)
+            elif lc.get("has_captions") and kind == "dlna" and os.path.isfile(LAST_CAPTIONS):
+                with open(LAST_CAPTIONS, "rb") as file:
+                    _write_subtitle(CAPTIONS, file.read(SUBTITLE_BODY_LIMIT))
+                extra.append("--captions")
+            if currently_alive and kind == "dlna" and cinfo.get("control_url"):
+                try:
+                    soap(cinfo["control_url"], "Stop", "<InstanceID>0</InstanceID>", retries=1)
+                except Exception:
+                    pass
+            stopping["until"] = 0.0
+            standby["until"] = 0.0
+            standby["cap"] = 0.0
+            _safe_unlink(PROXY_ERR_FILE)
+            _safe_unlink(PROXY_NOLIVE_FILE)
+            _safe_unlink(PROXY_SEEK_FILE)
+            _safe_unlink(PROXY_CTL_FILE)
+            _safe_unlink(PROXY_ENDED_FILE)
+            _safe_unlink(PROXY_STATE_FILE)
+            _tv_cache_reset()
+            _auto_seek["done"] = True
+            _spawn_proxy(extra, headers)
+            epoch["n"] += 1
+            this_epoch = epoch["n"]
+            grace["until"] = time.time() + 12
+            was_casting["v"] = True
+            state.update(
+                url=lc.get("url", ""), device=device, name=lc.get("name", ""),
+                title=lc.get("title", ""), quality=lc.get("quality", "best"),
+                media=media, headers=headers, epoch=this_epoch, kind=kind, cast=cinfo,
+            )
+            save_cast_state(state, grace["until"])
+            if catalog:
+                last_cast.update(subtitles=catalog, has_captions=bool(data))
+            last_cast.update(
+                media=media, fallbacks=fallbacks, cast=cinfo,
+                started_at=time.time(), ended_at=0.0, end_reason="", pos=resume_pos,
+            )
+            save_last_cast(last_cast)
+        awake_guard.acquire(f"Casting to {lc.get('name') or device or 'TV'}")
+        event("phone-reconnect", pos=resume_pos)
+        log(f"phone-remote: reconnect -> {lc.get('name') or device} at {int(resume_pos)}s")
+        return 200, {
+            "ok": True,
+            "reconnecting": True,
+            "pos": resume_pos,
+            "title": lc.get("title", ""),
+            "device": device,
+            "name": lc.get("name", ""),
+            "session": trace["pid"],
+        }
+
+    def _remote_state_payload(touch_standby=True):
+        with _state_lock:
+            alive, snap = _sync_cast_liveness_locked()
+            dev = state.get("device") or ""
+            kind = state.get("kind", "dlna")
+            cinfo = dict(state.get("cast") or {})
+            lc_summary = _last_cast_summary_locked()
+            now = time.time()
+            if touch_standby and not alive and standby["until"] > now:
+                standby["until"] = min(standby["cap"], max(standby["until"], now + STANDBY_EXTEND_SECS))
+            sb_until = standby["until"]
+            ext_on = (now - ext_seen["at"]) < 20.0
+            ep_busy = bool(pending_ep["action"] and (now - pending_ep["ts"]) < 20.0)
+        perror = None
+        try:
+            with open(PROXY_ERR_FILE, encoding="utf-8") as _ef:
+                _pe = json.load(_ef)
+            if time.time() - _pe.get("ts", 0) < 90:
+                perror = _pe.get("code", 410)
+        except Exception:
+            pass
+        _seekable = ""
+        try:
+            with open(PROXY_SEEK_FILE, encoding="utf-8") as _sf:
+                _seekable = (_sf.read(16) or "vod").strip()
+        except OSError:
+            _seekable = ""
+        tv = {"reachable": False, "state": "STOPPED", "pos": 0.0, "dur": 0.0, "volume": -1, "muted": False}
+        if alive and kind == "dlna" and dev:
+            ctrl = cinfo.get("control_url") or _dlna_control_for(dev, "")
+            if ctrl:
+                cur_pid = _read_pidfile()
+                with _state_lock:
+                    cur_ep = state.get("epoch") or 0
+                now_wall = time.time()
+                now_mono = time.monotonic()
+                with _tv_cv:
+                    if _tv_cache["pid"] != cur_pid or _tv_cache["epoch"] != cur_ep:
+                        _tv_cache.update(pid=cur_pid, epoch=cur_ep, at=0.0, vol_at=0.0,
+                                         state="", pos=0.0, dur=0.0, volume=-1, muted=False)
+                    cmd_wall = _tv_cache["cmd_wall"]
+                    need_vol = (now_mono - _tv_cache["vol_at"]) >= 8.0 or _tv_cache["volume"] < 0
+                    want_vol_fetch = need_vol and not _tv_cache["vol_inflight"]
+                    if want_vol_fetch:
+                        _tv_cache["vol_inflight"] = True
+                if want_vol_fetch:
+                    def _bg_rvol(c_url, c_pid, c_ep):
+                        v = _tv_volume_info(c_url)
+                        with _tv_cv:
+                            _tv_cache["vol_inflight"] = False
+                            if _tv_cache["pid"] == c_pid and _tv_cache["epoch"] == c_ep and v["volume"] >= 0:
+                                _tv_cache["volume"] = v["volume"]
+                                _tv_cache["muted"] = v["muted"]
+                                _tv_cache["vol_at"] = time.monotonic()
+                            _tv_cv.notify_all()
+                    threading.Thread(target=_bg_rvol, args=(ctrl, cur_pid, cur_ep), daemon=True).start()
+                proxy_snap = None
+                try:
+                    with open(PROXY_STATE_FILE, encoding="utf-8") as _sf:
+                        _ps = json.load(_sf)
+                    if (_ps.get("pid") == cur_pid
+                            and now_wall - float(_ps.get("ts", 0)) < 2.8
+                            and float(_ps.get("ts", 0)) >= cmd_wall):
+                        proxy_snap = _ps
+                except Exception:
+                    pass
+                if proxy_snap is not None:
+                    with _tv_cv:
+                        vol, muted = _tv_cache["volume"], _tv_cache["muted"]
+                    tv = {
+                        "reachable": True,
+                        "state": str(proxy_snap.get("state") or ""),
+                        "pos": float(proxy_snap.get("pos") or 0.0),
+                        "dur": float(proxy_snap.get("dur") or 0.0),
+                        "volume": int(vol),
+                        "muted": bool(muted),
+                    }
+                else:
+                    st = transport_state(ctrl)
+                    if not (st.startswith("err:") or st == "?"):
+                        pinfo = _tv_position_info(ctrl)
+                        vinfo = _tv_volume_info(ctrl)
+                        tv = {
+                            "reachable": True,
+                            "state": st,
+                            "pos": float(pinfo["pos"]),
+                            "dur": float(pinfo["dur"]),
+                            "volume": int(vinfo["volume"]),
+                            "muted": bool(vinfo["muted"]),
+                        }
+                if tv["pos"] > 0 or tv["dur"] > 0:
+                    with _state_lock:
+                        if last_cast:
+                            if tv["pos"] > 0:
+                                last_cast["pos"] = tv["pos"]
+                            if tv["dur"] > 0:
+                                last_cast["dur"] = tv["dur"]
+                            lc_summary = _last_cast_summary_locked()
+        elif alive and kind == "cast":
+            tv["reachable"] = True
+            tv["state"] = "PLAYING"
+            sample = _load(PROXY_STATE_FILE)
+            if sample.get("pid") == _read_pidfile():
+                tv["pos"] = sample.get("pos", 0)
+        return {
+            "ok": True,
+            "version": HELPER_VERSION,
+            "casting": alive,
+            "session": trace["pid"],
+            "started": trace["start"],
+            "title": snap.get("title") or (lc_summary.get("title", "") if lc_summary.get("available") else ""),
+            "device": snap.get("device") or "",
+            "name": snap.get("name") or snap.get("device") or (lc_summary.get("name", "") if lc_summary.get("available") else ""),
+            "kind": kind if alive else (lc_summary.get("kind", "dlna") if lc_summary.get("available") else "dlna"),
+            "quality": snap.get("quality") or "best",
+            "seekable": _seekable if alive else "",
+            "perror": perror,
+            "events": _cast_events(trace["pid"]) if trace["pid"] else [],
+            "tv": tv,
+            "last_cast": lc_summary,
+            "auto_recover": bool(_load(PREFS).get("auto", True)),
+            "extension_online": ext_on,
+            "ep_switching": ep_busy,
+            "awake": awake_guard.status(sb_until),
+        }
+
+    def _remote_control_action(q):
+        act = (q.get("action", [""])[0]).strip().lower()
+        if act == "stop":
+            return 200, _do_stop()
+        if act == "sleep":
+            with _state_lock:
+                standby["until"] = 0.0
+                standby["cap"] = 0.0
+            awake_guard.release()
+            event("phone-release-awake")
+            return 200, {"ok": True, "awake": awake_guard.status(0.0)}
+        if act == "auto_recover":
+            enabled = (q.get("enabled", ["1"])[0]).strip() in ("1", "true", "yes")
+            try:
+                _save(PREFS, {"auto": enabled})
+            except OSError:
+                return 500, {"ok": False, "error": "Could not save setting"}
+            return 200, {"ok": True, "auto_recover": enabled}
+        if act == "episode":
+            delta = 1 if (q.get("delta", ["1"])[0]).strip() not in ("-1", "prev") else -1
+            with _state_lock:
+                if (time.time() - ext_seen["at"]) >= 20.0:
+                    return 503, {"ok": False, "error": "Laptop browser extension is not connected."}
+                pending_ep["id"] += 1
+                pending_ep["action"] = "next_ep" if delta > 0 else "prev_ep"
+                pending_ep["ts"] = time.time()
+                req_id = pending_ep["id"]
+            event("phone-episode-" + ("next" if delta > 0 else "prev"))
+            return 200, {"ok": True, "queued": True, "id": req_id, "action": pending_ep["action"]}
+
+        with _state_lock:
+            alive = proxy_alive()
+            dev = state.get("device") or ""
+            kind = state.get("kind", "dlna")
+            cinfo = dict(state.get("cast") or {})
+        if not alive:
+            return 409, {"ok": False, "error": "Not currently casting."}
+
+        # Check whether buffered DASH seek should route via PROXY_CTL_FILE.
+        _seekable = ""
+        try:
+            with open(PROXY_SEEK_FILE, encoding="utf-8") as _sf:
+                _seekable = (_sf.read(16) or "").strip()
+        except OSError:
+            pass
+
+        if kind == "dlna":
+            ctrl = cinfo.get("control_url") or _dlna_control_for(dev, "")
+            if not ctrl:
+                return 503, {"ok": False, "error": "TV control endpoint unavailable."}
+            cur_pid = _read_pidfile()
+            with _state_lock:
+                cur_ep = state.get("epoch") or 0
+
+            def _cache_sync(**fields):
+                now_m, now_w = time.monotonic(), time.time()
+                with _tv_cv:
+                    _tv_cache["pid"] = cur_pid
+                    _tv_cache["epoch"] = cur_ep
+                    _tv_cache["gen"] += 1
+                    _tv_cache["cmd_wall"] = now_w
+                    if "state" in fields:
+                        _tv_cache["state"] = fields["state"]
+                        _tv_cache["at"] = now_m
+                    if "pos" in fields:
+                        _tv_cache["pos"] = float(fields["pos"])
+                        _tv_cache["at"] = now_m
+                    if "volume" in fields:
+                        _tv_cache["volume"] = int(fields["volume"])
+                        _tv_cache["vol_at"] = now_m
+                    if "muted" in fields:
+                        _tv_cache["muted"] = bool(fields["muted"])
+                        _tv_cache["vol_at"] = now_m
+                    _tv_cv.notify_all()
+
+            try:
+                if act in ("pause", "play", "toggle", "seek", "skip", "volume", "mute"):
+                    event("phone-" + act)
+                if act == "pause":
+                    soap(ctrl, "Pause", "<InstanceID>0</InstanceID>")
+                    _cache_sync(state="PAUSED_PLAYBACK")
+                    return 200, {"ok": True, "state": "PAUSED_PLAYBACK"}
+                if act == "play":
+                    soap(ctrl, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+                    _cache_sync(state="PLAYING")
+                    return 200, {"ok": True, "state": "PLAYING"}
+                if act == "toggle":
+                    st = transport_state(ctrl)
+                    if st == "PAUSED_PLAYBACK":
+                        soap(ctrl, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+                        _cache_sync(state="PLAYING")
+                        return 200, {"ok": True, "state": "PLAYING"}
+                    soap(ctrl, "Pause", "<InstanceID>0</InstanceID>")
+                    _cache_sync(state="PAUSED_PLAYBACK")
+                    return 200, {"ok": True, "state": "PAUSED_PLAYBACK"}
+                if act in ("seek", "skip"):
+                    if act == "seek" and _seekable == "dash":
+                        with _tv_cv:
+                            cached_dur = float(_tv_cache["dur"] or 0.0)
+                        t = max(0.0, float((q.get("t", ["0"])[0]) or 0))
+                        if cached_dur > 2:
+                            t = min(t, cached_dur - 2.0)
+                        with open(PROXY_CTL_FILE, "w", encoding="utf-8") as _cf:
+                            json.dump({"go": "seek", "t": t}, _cf)
+                        _cache_sync(pos=t)
+                        return 200, {"ok": True, "pos": t, "buffered": True}
+                    pinfo = _tv_position_info(ctrl)
+                    if act == "skip":
+                        delta = float((q.get("delta", ["0"])[0]) or 0)
+                        t = max(0.0, pinfo["pos"] + delta)
+                    else:
+                        t = max(0.0, float((q.get("t", ["0"])[0]) or 0))
+                    if pinfo["dur"] > 2:
+                        t = min(t, pinfo["dur"] - 2.0)
+                    if _seekable == "dash":
+                        with open(PROXY_CTL_FILE, "w", encoding="utf-8") as _cf:
+                            json.dump({"go": "seek", "t": t}, _cf)
+                        _cache_sync(pos=t)
+                        return 200, {"ok": True, "pos": t, "buffered": True}
+                    hms = _fmt_hms(t)
+                    soap(ctrl, "Seek", f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{hms}</Target>")
+                    _cache_sync(pos=t)
+                    return 200, {"ok": True, "pos": t, "target": hms}
+                if act == "volume":
+                    lvl = max(0, min(100, int(round(float((q.get("level", ["20"])[0]) or 20)))))
+                    rc = _rendering_url(ctrl)
+                    _soap_rc(rc, "SetVolume",
+                             f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>{lvl}</DesiredVolume>")
+                    _cache_sync(volume=lvl)
+                    return 200, {"ok": True, "volume": lvl}
+                if act == "mute":
+                    rc = _rendering_url(ctrl)
+                    raw = (q.get("muted", ["toggle"])[0]).strip().lower()
+                    nxt = (not _tv_volume_info(ctrl)["muted"]) if raw == "toggle" else raw in ("1", "true", "yes")
+                    _soap_rc(rc, "SetMute",
+                             f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredMute>{1 if nxt else 0}</DesiredMute>")
+                    _cache_sync(muted=nxt)
+                    return 200, {"ok": True, "muted": nxt}
+                return 400, {"ok": False, "error": f"Unknown action: {act}"}
+            except Exception as e:
+                log(f"phone/control {act} failed: {type(e).__name__}: {e}")
+                return 502, {"ok": False, "error": "TV did not accept command."}
+        else:
+            # Google Cast path: seek via PROXY_CTL_FILE when seekable.
+            if act == "seek" and _seekable:
+                t = max(0.0, float((q.get("t", ["0"])[0]) or 0))
+                try:
+                    with open(PROXY_CTL_FILE, "w", encoding="utf-8") as _cf:
+                        json.dump({"go": "seek", "t": t}, _cf)
+                    return 200, {"ok": True, "pos": t}
+                except OSError:
+                    return 500, {"ok": False, "error": "Seek failed."}
+            return 400, {"ok": False, "error": "This action is supported on DLNA TVs."}
+
+    def _remote_info_payload():
+        with _state_lock:
+            dev = state.get("device") or (last_cast.get("device") if last_cast else "") or ""
+            sb_until = standby["until"]
+            code, exp = _ensure_pair_pin()
+            rtok = remote_token["val"]
+        lan = _best_lan_ip(dev)
+        serve_host = os.environ.get("SLC_SERVE_HOST", "").strip()
+        rport = remote_bound["port"]
+        return {
+            "ok": True,
+            "enabled": bool(rport) or bool(serve_host),
+            "port": rport,
+            "lan_ip": lan,
+            "lan_url": f"http://{lan}:{rport}/remote" if rport else "",
+            "serve_host": serve_host,
+            "token": rtok,
+            "pin": code,
+            "pin_expires": exp,
+            "awake": awake_guard.status(sb_until),
+        }
+
+    remote_bound = {"port": 0}
+
+    class _RemoteMixin:
+        def _send_raw(self, data, content_type, code=200, extra_headers=None):
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass
+
+        def _remote_authed(self):
+            rt = self.headers.get("X-LanCast-Remote", "")
+            mt = self.headers.get("X-LanCast-Token", "")
+            if (rt and secrets.compare_digest(rt, remote_token["val"])) or (mt and secrets.compare_digest(mt, TOKEN)):
+                return True
+            self._json({"ok": False, "error": "unauthorized"}, 401)
+            return False
+
+        def _serve_remote_get(self, path, q):
+            if path in ("/remote", "/remote/"):
+                try:
+                    with open(REMOTE_HTML_PATH, "rb") as f:
+                        html_bytes = f.read()
+                except OSError:
+                    self._send_raw("Phone remote UI file (remote.html) not found next to helper.",
+                                   "text/plain; charset=utf-8", 503)
+                    return True
+                self._send_raw(html_bytes, "text/html; charset=utf-8")
+                return True
+            if path == "/remote/manifest.webmanifest":
+                self._send_raw(_REMOTE_MANIFEST, "application/manifest+json; charset=utf-8")
+                return True
+            if path == "/remote/icon.svg":
+                self._send_raw(_REMOTE_ICON_SVG, "image/svg+xml; charset=utf-8")
+                return True
+            if path == "/remote/subtitles":
+                if self._remote_authed():
+                    with _state_lock:
+                        catalog = _current_subtitles_locked() if last_cast else None
+                        kind = last_cast.get("kind", "dlna")
+                    if catalog:
+                        self._json({"ok": True, "subtitles": catalog, "kind": kind})
+                    else:
+                        self._json({"ok": False, "error": "Start a video first."}, 409)
+                return True
+            if path == "/remote/state":
+                if not self._remote_authed():
+                    return True
+                self._json(_remote_state_payload(touch_standby=True))
+                return True
+            return False
+
+        def _subtitle_post(self, path, length):
+            # Large UTF-8 payloads have their own authenticated, bounded path.
+            if path == "/remote/subtitles":
+                if not self._remote_authed():
+                    return
+            elif not self._authed():
+                return
+            if not 0 < length <= SUBTITLE_BODY_LIMIT:
+                self._json({"ok": False, "error": "Keep the subtitle request under 6 MiB."}, 413)
+                return
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid subtitle request.")
+                if path == "/cast":
+                    form = payload.get("form")
+                    if not isinstance(form, str) or len(form.encode()) > 262144:
+                        raise ValueError("Invalid cast request.")
+                    q = urllib.parse.parse_qs(form)
+                    catalog = _subtitle_catalog(payload.get("subtitles"))
+                    self._cast(q, catalog)
+                elif payload.get("action") == "import":
+                    self._json({"ok": True, "track": _subtitle_track(payload.get("track"))})
+                elif payload.get("action") in ("apply", "save"):
+                    edits = _subtitle_catalog(payload.get("subtitles"))
+                    revision = payload["subtitles"].get("revision")
+                    if payload["action"] == "save":
+                        code, response = _save_subtitles_offline(edits, revision)
+                    else:
+                        code, response = _do_reconnect(edits=edits, revision=revision)
+                    if code == 200:
+                        response["revision"] = edits["revision"]
+                    self._json(response, code)
+                else:
+                    raise ValueError("Invalid subtitle action.")
+            except (UnicodeError, RecursionError, json.JSONDecodeError):
+                self._json({"ok": False, "error": "Invalid UTF-8 subtitle request."}, 400)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except OSError:
+                self._json({"ok": False, "error": "Could not prepare subtitles or restart playback."}, 500)
+
+        def _serve_remote_post(self, path, q):
+            if path == "/remote/pair":
+                ip = self.client_address[0]
+                now = time.time()
+                with _state_lock:
+                    recent = [t for t in pair_fails.get(ip, []) if now - t < 60.0]
+                    pair_fails[ip] = recent
+                    if len(recent) >= 6:
+                        self._json({"ok": False, "error": "Too many attempts. Wait a minute and try again."}, 429)
+                        return True
+                    pin_in = (q.get("pin", [""])[0]).strip()
+                    tok_in = (q.get("token", [""])[0]).strip()
+                    ok_pin = bool(pin_in and pair_pin["code"] and now < pair_pin["expires"]
+                                  and secrets.compare_digest(pin_in, pair_pin["code"]))
+                    ok_tok = bool(tok_in and (secrets.compare_digest(tok_in, remote_token["val"])
+                                              or secrets.compare_digest(tok_in, TOKEN)))
+                    if ok_pin or ok_tok:
+                        pair_fails.pop(ip, None)
+                        rtok = remote_token["val"]
+                        self._json({"ok": True, "token": rtok})
+                        return True
+                    pair_fails[ip].append(now)
+                self._json({"ok": False, "error": "Invalid pairing code or token."}, 401)
+                return True
+            if path == "/remote/control":
+                if not self._remote_authed():
+                    return True
+                code, resp = _remote_control_action(q)
+                self._json(resp, code)
+                return True
+            if path == "/remote/reconnect":
+                if not self._remote_authed():
+                    return True
+                from_start = (q.get("from_start", [""])[0]).strip() == "1"
+                raw_t = (q.get("t", [""])[0]).strip()
+                explicit_t = None
+                if raw_t:
+                    try:
+                        explicit_t = float(raw_t)
+                    except ValueError:
+                        explicit_t = None
+                try:
+                    code, resp = _do_reconnect(from_start=from_start, explicit_t=explicit_t)
+                except (ValueError, OSError):
+                    code, resp = 400, {"ok": False, "error": "Could not restore subtitles. Choose TV native or Off and save."}
+                self._json(resp, code)
+                return True
+            return False
+
+    class CtrlHandler(_RemoteMixin, http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"  # no keep-alive: each request closes cleanly
 
         def log_message(self, *a):
@@ -3288,6 +4946,7 @@ def serve_control(port):
             body = json.dumps(obj).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
             ao = self._allow_origin()
             if ao:
                 self.send_header("Access-Control-Allow-Origin", ao)
@@ -3306,7 +4965,7 @@ def serve_control(port):
             self.send_response(204)
             if ao:
                 self.send_header("Access-Control-Allow-Origin", ao)
-                self.send_header("Access-Control-Allow-Headers", "X-LanCast-Token, Content-Type")
+                self.send_header("Access-Control-Allow-Headers", "X-LanCast-Token, X-LanCast-Remote, Content-Type")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Access-Control-Max-Age", "600")
                 self.send_header("Vary", "Origin")
@@ -3323,18 +4982,21 @@ def serve_control(port):
             # Defense-in-depth vs DNS rebinding: a rebound page becomes same-origin with this
             # loopback server, so only accept a loopback Host. The token is still the primary
             # gate; this rejects the rebinding class before dispatch. Port is ignored.
-            host = self.headers.get("Host", "").split(":")[0]
-            remote = os.environ.get("SLC_SERVE_HOST", "")
-            if host not in ("127.0.0.1", "localhost") and not (remote and host == remote):
+            if not _remote_host_ok(self.headers.get("Host", ""), allow_lan=False):
                 self._json({"ok": False, "error": "forbidden"}, 403)
                 return False
             return True
 
         def do_GET(self):
-            if not self._host_ok() or not self._authed():
+            if not self._host_ok():
                 return
             u = urllib.parse.urlparse(self.path)
             q = urllib.parse.parse_qs(u.query)
+            if u.path.startswith("/remote") and u.path not in ("/remote/info",):
+                if self._serve_remote_get(u.path, q):
+                    return
+            if not self._authed():
+                return
             handler = {
                 "/devices": self._devices,
                 "/qualities": self._qualities,
@@ -3345,6 +5007,7 @@ def serve_control(port):
                 "/ping": self._ping,
                 "/tv/info": self._tv_info,
                 "/tv/control": self._tv_control,
+                "/remote/info": self._remote_info,
             }.get(u.path)
             if handler:
                 handler(q)
@@ -3355,18 +5018,32 @@ def serve_control(port):
             # /cast carries the captured request headers (incl. Cookie) in the POST body, not the
             # URL/query string, so credentials never land in a URL or access log (and the helper
             # forwards them to streamlink via env + a 0600 config file, never argv).
-            if not self._host_ok() or not self._authed():
+            if not self._host_ok():
                 return
             u = urllib.parse.urlparse(self.path)
             try:
                 length = int(self.headers.get("Content-Length", 0) or 0)
             except ValueError:
                 length = 0
+            if u.path == "/remote/subtitles" or (u.path == "/cast" and self.headers.get_content_type() == "application/json"):
+                return self._subtitle_post(u.path, length)
             if length > 262144:   # legit /cast bodies are a few KB; cap to bound memory
                 self._json({"ok": False, "error": "request too large"}, 413)
                 return
             body = self.rfile.read(length).decode("utf-8", "replace") if length > 0 else ""
             q = urllib.parse.parse_qs(body)
+            if u.path in ("/remote/pair", "/remote/control", "/remote/reconnect"):
+                if self._serve_remote_post(u.path, q):
+                    return
+            if not self._authed():
+                return
+            if u.path == "/remote/reset-token":
+                with _state_lock:
+                    remote_token["val"] = load_or_create_remote_token(rotate=True)
+                    pair_pin["code"] = ""
+                    pair_pin["expires"] = 0.0
+                self._json(_remote_info_payload())
+                return
             if u.path == "/recovery":
                 try:
                     if "auto" in q:
@@ -3401,7 +5078,7 @@ def serve_control(port):
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
 
-        def _cast(self, q):
+        def _cast(self, q, catalog=None):
             url = (q.get("url", [""])[0]).strip()
             device = (q.get("device", [""])[0]).strip()   # chosen TV host/IP
             pinned = os.environ.get("SLC_RENDERER_URL")
@@ -3514,19 +5191,42 @@ def serve_control(port):
                 # single sniffed URL (older extension / a direct file): pre-flight it so a DRM/offline
                 # stream fails fast with a clear message instead of leaving the TV black. Headers (Cookie)
                 # reach the probe via a private 0600 --config file, not argv.
-                cfg = _write_header_config(headers)
-                try:
-                    ok, reason, detail = probe_stream(_proto_target(media), cfg)
-                finally:
-                    _safe_unlink(cfg)
-                if _declares_drm(media, headers):
-                    # streamlink's verdict aside (a probe that could not run passes): a stream that
-                    # declares its own key delivery cannot play on the receiver.
-                    ok, reason, detail = False, "drm", "the stream declares its own key delivery"
-                if not ok and reason == "unplayable" and _source_reachable(media, headers):
-                    # streamlink's resolver can't open some CDN media playlists (fragmented-MP4, a
-                    # .mp4/ path) that the cast's own reverse-proxy serves fine -> trust the proxy.
+                if ".mpd" in media.lower():
+                    # Static DASH manifests don't need a slow doomed streamlink subprocess; one
+                    # authenticated GET verifies both reachability and absence of DRM.
                     ok, reason, detail = True, "", ""
+                    try:
+                        _mh = {}
+                        for _x in (headers or []):
+                            _n, _sep, _v = _x.partition("=")
+                            if _sep and _n.lower() in ("referer", "origin", "user-agent"):
+                                _mh[_n] = _v
+                        _mh.setdefault("User-Agent", "Mozilla/5.0")
+                        with urllib.request.urlopen(urllib.request.Request(media, headers=_mh), timeout=6) as _mr:
+                            _mct = (_mr.headers.get("Content-Type") or "").lower()
+                            _mbody = _mr.read(200_000)
+                        if b"ContentProtection" in _mbody or b"SAMPLE-AES" in _mbody:
+                            ok, reason, detail = False, "drm", "the stream declares its own key delivery"
+                        elif _dash_duration(_mbody.decode("utf-8", "replace")):
+                            src_kind, src_vod = "dash", True
+                        elif not ("dash+xml" in _mct or (b"<MPD" in _mbody[:4096]) or "mpegurl" in _mct):
+                            ok, reason, detail = False, "unplayable", "source is not a playable DASH manifest"
+                    except Exception as _me:
+                        ok, reason, detail = False, "unplayable", f"could not fetch manifest ({type(_me).__name__})"
+                else:
+                    cfg = _write_header_config(headers)
+                    try:
+                        ok, reason, detail = probe_stream(_proto_target(media), cfg)
+                    finally:
+                        _safe_unlink(cfg)
+                    if _declares_drm(media, headers):
+                        # streamlink's verdict aside (a probe that could not run passes): a stream that
+                        # declares its own key delivery cannot play on the receiver.
+                        ok, reason, detail = False, "drm", "the stream declares its own key delivery"
+                    if not ok and reason == "unplayable" and _source_reachable(media, headers):
+                        # streamlink's resolver can't open some CDN media playlists (fragmented-MP4, a
+                        # .mp4/ path) that the cast's own reverse-proxy serves fine -> trust the proxy.
+                        ok, reason, detail = True, "", ""
                 if not ok:
                     log(f"control: probe rejected ({reason}) {_redact_url(media)[:80]} -> {detail[:120]}")
                     self._json({"ok": False, "reason": reason, "error": detail})
@@ -3600,39 +5300,60 @@ def serve_control(port):
                                     dvr=dvr_state["urls"], dvr_start=_dvr_start,
                                     start_at=_start_at, dvr_back=_dvr_back, dvr_window=_dvr_win,
                                     meta=_meta, thumb=_thumb, others=_others, awake=_awake)
+            try:
+                if catalog is None:
+                    caption = q.get("caption", [""])[0]
+                    catalog = _subtitle_catalog({"selected": 0, "tracks": [{"text": caption}]} if caption else {})
+                cap_bytes = _subtitle_output(catalog, kind, media, src_kind, src_vod)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+                return
             already, this_epoch = None, 0
             with _state_lock:
                 if proxy_alive() and time.time() >= stopping["until"]:   # re-check atomically
                     already = {k: state[k] for k in _CAST_SNAP_FIELDS}
                 else:
-                    _safe_unlink(CAPTIONS)
-                    caption = q.get("caption", [""])[0]
-                    if caption and kind == "dlna" and "--proxy" in extra:
-                        with open(CAPTIONS, "wb") as file:
-                            file.write(caption.encode("utf-8"))
-                        extra.append("--captions")
+                    _stage_subtitles(extra, catalog, cap_bytes)
                     stopping["until"] = 0  # a fresh cast cancels any pending stop-suppression
+                    standby["until"] = 0.0
+                    standby["cap"] = 0.0
                     _safe_unlink(PROXY_ERR_FILE)         # clear a stale expired-source flag from a prior cast
                     _safe_unlink(PROXY_NOLIVE_FILE)      # and a stale "no live edge" marker
                     _safe_unlink(PROXY_SEEK_FILE)        # and a stale "this one can be moved through"
                     _safe_unlink(PROXY_CTL_FILE)         # and any stale seek/rewind command
                     _safe_unlink(PROXY_ENDED_FILE)       # and any stale episode-ended flag
+                    _safe_unlink(PROXY_STATE_FILE)       # and any stale proxy TV snapshot
                     _no_auto = (q.get("noautoseek", [""])[0]).strip() == "1"
                     if kind == "dlna" and (src_vod or ".mpd" in media.lower()) and _start_at < 1 and not _no_auto:
                         _auto_seek["until"] = time.time() + 15.0
                         _auto_seek["done"] = False
                     else:
                         _auto_seek["done"] = True
-                    _spawn_proxy(extra, headers)        # kill old (if any) + launch + record pid
+                    _pid = _spawn_proxy(extra, headers)  # kill old (if any) + launch + record pid
                     epoch["n"] += 1
                     this_epoch = epoch["n"]
+                    _tv_cache_reset(_pid, this_epoch)
                     grace["until"] = time.time() + 10   # cover the child's startup window
+                    was_casting["v"] = True
                     state.update(url=url, device=device, name=name, title=title, quality=quality,
                                  media=media, headers=headers, epoch=this_epoch, kind=kind, cast=cinfo)
                     save_cast_state(state, grace["until"])
+                    last_cast.clear()
+                    last_cast.update(
+                        url=url, device=device, name=name, title=title, quality=quality,
+                        media=media, headers=headers, kind=kind, cast=cinfo,
+                        src_kind=src_kind, src_vod=src_vod, src_ll=src_ll, fallbacks=_fb,
+                        dvr=list(dvr_state["urls"]), meta=_meta, thumb=_thumb,
+                        others=_others, awake=_awake, has_captions=bool(cap_bytes), subtitles=catalog,
+                        started_at=time.time(), ended_at=0.0, end_reason="",
+                        pos=max(0.0, _start_at) if _start_at > 0 else 0.0, dur=0.0,
+                    )
+                    save_last_cast(last_cast)
             if already is not None:
                 self._json({"ok": True, "already": True, **already})
                 return
+            if _awake:
+                awake_guard.acquire(f"Casting to {name or device or 'TV'}")
 
             def _title_worker(u2, ep):
                 t = fetch_stream_title(u2)
@@ -3640,6 +5361,9 @@ def serve_control(port):
                     if t and state.get("url") == u2 and state.get("epoch") == ep:  # still this cast
                         state["title"] = t
                         save_cast_state(state, grace["until"])
+                        if last_cast.get("url") == u2:
+                            last_cast["title"] = t
+                            save_last_cast(last_cast)
             threading.Thread(target=_title_worker, args=(url, this_epoch), daemon=True).start()
 
             log(f"control: cast {_redact_url(url)} -> {name or device or 'default'}")
@@ -3793,8 +5517,7 @@ def serve_control(port):
                 self._json({"ok": False, "error": "no recording for this cast"})
                 return
             try:
-                with open(PROXY_CTL_FILE, "w", encoding="utf-8") as f:
-                    json.dump(req, f)
+                _write_ctl(req)
             except OSError as e:
                 self._json({"ok": False, "error": f"ctl write failed: {e}"})
                 return
@@ -3834,70 +5557,17 @@ def serve_control(port):
                 resp["quality"] = val
             self._json(resp)
 
+        def _remote_info(self, q):
+            self._json(_remote_info_payload())
+
         def _stop(self, q):
-            trace.update(pid=None, start=0.0)
-            event("manual-stop")
-            _safe_unlink(CAPTIONS)
-            _safe_unlink(PROXY_ERR_FILE)   # the cast is over: clear any expired-source flag so /status stops reporting it
-            _safe_unlink(PROXY_ENDED_FILE) # manual stop must never trigger auto-play next episode
-            with _state_lock:
-                dev = state.get("device") or ""               # the casting TV, capture before clearing
-                kind = state.get("kind", "dlna")
-                cinfo = state.get("cast") or {}
-                pid = _read_pidfile()                          # the EXACT proxy to stop
-                state.update(_empty_cast_state())
-                grace["until"] = 0                            # cancel any in-flight recast grace
-                clear_cast_state()
-                # Report idle right away (so /status can't flip the popup back to "casting"),
-                # but let --stop tear the proxy down CLEANLY: tell the TV to stop first (SOAP for
-                # DLNA, quit-app for cast), then kill the proxy. --kill-pid so a slow stop can't
-                # later kill a DIFFERENT proxy that a quick re-cast started.
-                stopping["until"] = time.time() + 6
-                argv = ["--stop"]
-                if dev:
-                    argv += ["--tv", dev]
-                if kind == "cast":
-                    argv += ["--cast"]
-                    if cinfo.get("port"):
-                        argv += ["--cast-port", str(cinfo["port"])]
-                    if cinfo.get("uuid"):
-                        argv += ["--cast-uuid", cinfo["uuid"]]
-                    if cinfo.get("name"):
-                        argv += ["--cast-name", cinfo["name"]]
-                    if cinfo.get("model"):
-                        argv += ["--cast-model", cinfo["model"]]
-                if kind == "dlna" and cinfo.get("control_url"):
-                    argv += ["--dlna-control", cinfo["control_url"]]
-                if pid is not None:
-                    argv += ["--kill-pid", str(pid)]
-                launch(argv)
-            self._json({"ok": True, "stopped": True})
+            self._json(_do_stop())
 
         def _status(self, q):
             with _state_lock:
-                now = time.time()
-                if now < stopping["until"]:
-                    # a clean Stop is in progress: report idle and leave the proxy alone so
-                    # --stop can do SOAP-then-kill without the TV erroring on a cut stream.
-                    alive = False
-                    snap = {k: _empty_cast_state()[k] for k in _CAST_SNAP_FIELDS}
-                else:
-                    alive = proxy_alive() or now < grace["until"]   # grace: re-cast in flight
-                    # orphan reconcile: a live proxy we have no target for (state lost across a
-                    # --serve restart/crash) can't be represented -> stop it and report idle,
-                    # instead of a phantom "casting to nowhere". The grace check keeps a legit
-                    # quality re-cast (url still set) from tripping this.
-                    if alive and not state.get("url") and now >= grace["until"]:
-                        kill_previous_proxy()
-                        try:
-                            os.remove(PIDFILE)
-                        except OSError:
-                            pass
-                        alive = False
-                    if not alive:
-                        state.update(_empty_cast_state())
-                        clear_cast_state()
-                    snap = {k: state[k] for k in _CAST_SNAP_FIELDS}
+                alive, snap = _sync_cast_liveness_locked()
+                sb_until = standby["until"]
+                lc_summary = _last_cast_summary_locked()
             # a fatal proxy error (the source url expired: 410/403) written by the running proxy: surface it
             # so the popup can tell the user the stream expired and to reload the page.
             perror = None
@@ -3922,6 +5592,8 @@ def serve_control(port):
             self._json({"ok": True, "casting": alive, **snap,
                         "session": trace["pid"], "started": trace["start"],
                         "events": _cast_events(trace["pid"]),
+                        "awake": awake_guard.status(sb_until),
+                        "last_cast": lc_summary,
                         **({"perror": perror} if perror else {}),
                         **({"dvr": True} if _dvr_on else {}),
                         **({"nolive": True} if (alive and _nolive) else {}),
@@ -3962,12 +5634,21 @@ def serve_control(port):
             return cinfo.get("control_url") or _dlna_control_for(dev, "")
 
         def _tv_info(self, q):
+            remote_cmd = None
             with _state_lock:
                 alive = proxy_alive()
                 dev = state.get("device") or ""
                 kind = state.get("kind", "dlna")
                 cinfo = state.get("cast") or {}
                 cur_url = state.get("url") or ""
+                cur_ep = state.get("epoch") or 0
+                if (q.get("ext", [""])[0]).strip() == "1":
+                    now = time.time()
+                    ext_seen["at"] = now
+                    if pending_ep["action"] and (now - pending_ep["ts"]) < 20.0:
+                        remote_cmd = {"id": pending_ep["id"], "action": pending_ep["action"]}
+                        pending_ep["action"] = ""
+            cur_pid = _read_pidfile()
             ended_info = None
             try:
                 with open(PROXY_ENDED_FILE, encoding="utf-8") as _ef:
@@ -3983,25 +5664,126 @@ def serve_control(port):
                     "ended": bool(ended_info),
                     "ended_url": (ended_info or {}).get("url", ""),
                     "ended_at": (ended_info or {}).get("ts", 0),
+                    **({"remote_cmd": remote_cmd} if remote_cmd else {}),
                 })
                 return
             ctrl = cinfo.get("control_url") or _dlna_control_for(dev, "")
             if not ctrl:
-                self._json({"ok": False, "error": "no control url"})
+                self._json({"ok": False, "error": "no control url",
+                            **({"remote_cmd": remote_cmd} if remote_cmd else {})})
                 return
-            st = transport_state(ctrl)
-            if st.startswith("err:") or st == "?":
-                self._json({"ok": False, "error": "Waiting for TV"})
+            # Prefer the proxy's own recent TV poll when fresh and newer than any interactive command,
+            # avoiding duplicate SOAP traffic to the TV while keeping /tv/info sub-millisecond.
+            now_mono = time.monotonic()
+            now_wall = time.time()
+            with _tv_cv:
+                if _tv_cache["pid"] != cur_pid or _tv_cache["epoch"] != cur_ep:
+                    _tv_cache.update(pid=cur_pid, epoch=cur_ep, at=0.0, vol_at=0.0,
+                                     state="", pos=0.0, dur=0.0, volume=-1, muted=False)
+                cmd_wall = _tv_cache["cmd_wall"]
+                need_vol = (now_mono - _tv_cache["vol_at"]) >= 8.0 or _tv_cache["volume"] < 0
+                want_vol_fetch = need_vol and not _tv_cache["vol_inflight"]
+                if want_vol_fetch:
+                    _tv_cache["vol_inflight"] = True
+
+            # Refresh volume/mute off the critical path when stale (every ~8s, in parallel).
+            if want_vol_fetch:
+                def _bg_vol(c_url, c_pid, c_ep):
+                    v = _tv_volume_info(c_url)
+                    with _tv_cv:
+                        _tv_cache["vol_inflight"] = False
+                        if _tv_cache["pid"] == c_pid and _tv_cache["epoch"] == c_ep and v["volume"] >= 0:
+                            _tv_cache["volume"] = v["volume"]
+                            _tv_cache["muted"] = v["muted"]
+                            _tv_cache["vol_at"] = time.monotonic()
+                        _tv_cv.notify_all()
+                threading.Thread(target=_bg_vol, args=(ctrl, cur_pid, cur_ep), daemon=True).start()
+
+            proxy_snap = None
+            try:
+                with open(PROXY_STATE_FILE, encoding="utf-8") as _sf:
+                    _ps = json.load(_sf)
+                if (_ps.get("pid") == cur_pid
+                        and now_wall - float(_ps.get("ts", 0)) < 2.8
+                        and float(_ps.get("ts", 0)) >= cmd_wall):
+                    proxy_snap = _ps
+            except Exception:
+                pass
+
+            if proxy_snap is not None:
+                st = str(proxy_snap.get("state") or "")
+                pos = float(proxy_snap.get("pos") or 0.0)
+                dur = float(proxy_snap.get("dur") or 0.0)
+                with _tv_cv:
+                    if _tv_cache["pid"] == cur_pid and _tv_cache["epoch"] == cur_ep and now_wall >= _tv_cache["cmd_wall"]:
+                        _tv_cache.update(state=st, pos=pos, dur=dur, at=time.monotonic())
+                    vol, muted = _tv_cache["volume"], _tv_cache["muted"]
+                self._json({
+                    "ok": True, "casting": True, "url": cur_url, "state": st,
+                    "pos": pos, "dur": dur,
+                    "volume": vol, "muted": muted,
+                    "ended": bool(ended_info),
+                    "ended_url": (ended_info or {}).get("url", ""),
+                    "ended_at": (ended_info or {}).get("ts", 0),
+                    **({"remote_cmd": remote_cmd} if remote_cmd else {}),
+                })
                 return
-            pinfo = _tv_position_info(ctrl)
-            vinfo = _tv_volume_info(ctrl)
+
+            # Coalesced live SOAP poll (parallel GetTransportInfo + GetPositionInfo), yielding to commands.
+            do_fetch = False
+            start_gen = 0
+            with _tv_cv:
+                while _tv_cache["cmd_waiters"] > 0:
+                    _tv_cv.wait(timeout=0.5)
+                if _tv_cache["state"] and (time.monotonic() - _tv_cache["at"]) < 0.9:
+                    st, pos, dur = _tv_cache["state"], _tv_cache["pos"], _tv_cache["dur"]
+                    vol, muted = _tv_cache["volume"], _tv_cache["muted"]
+                elif _tv_cache["inflight"]:
+                    _tv_cv.wait_for(lambda: not _tv_cache["inflight"], timeout=3.0)
+                    st, pos, dur = _tv_cache["state"], _tv_cache["pos"], _tv_cache["dur"]
+                    vol, muted = _tv_cache["volume"], _tv_cache["muted"]
+                else:
+                    _tv_cache["inflight"] = True
+                    start_gen = _tv_cache["gen"]
+                    do_fetch = True
+
+            if do_fetch:
+                from concurrent.futures import ThreadPoolExecutor
+                st, pinfo = "", {"pos": 0.0, "dur": 0.0}
+                try:
+                    with ThreadPoolExecutor(max_workers=2) as ex:
+                        fst = ex.submit(transport_state, ctrl)
+                        fpi = ex.submit(_tv_position_info, ctrl)
+                        st = fst.result()
+                        pinfo = fpi.result()
+                finally:
+                    with _tv_cv:
+                        _tv_cache["inflight"] = False
+                        if (not (st.startswith("err:") or st == "?")
+                                and _tv_cache["pid"] == cur_pid
+                                and _tv_cache["epoch"] == cur_ep
+                                and _tv_cache["gen"] == start_gen):
+                            _tv_cache.update(state=st, pos=pinfo["pos"], dur=pinfo["dur"], at=time.monotonic())
+                        vol, muted = _tv_cache["volume"], _tv_cache["muted"]
+                        _tv_cv.notify_all()
+                if st.startswith("err:") or st == "?":
+                    self._json({"ok": False, "error": "Waiting for TV",
+                                **({"remote_cmd": remote_cmd} if remote_cmd else {})})
+                    return
+                pos, dur = pinfo["pos"], pinfo["dur"]
+            elif not st or st.startswith("err:") or st == "?":
+                self._json({"ok": False, "error": "Waiting for TV",
+                            **({"remote_cmd": remote_cmd} if remote_cmd else {})})
+                return
+
             self._json({
                 "ok": True, "casting": True, "url": cur_url, "state": st,
-                "pos": pinfo["pos"], "dur": pinfo["dur"],
-                "volume": vinfo["volume"], "muted": vinfo["muted"],
+                "pos": pos, "dur": dur,
+                "volume": vol, "muted": muted,
                 "ended": bool(ended_info),
                 "ended_url": (ended_info or {}).get("url", ""),
                 "ended_at": (ended_info or {}).get("ts", 0),
+                **({"remote_cmd": remote_cmd} if remote_cmd else {}),
             })
 
         def _tv_control(self, q):
@@ -4019,38 +5801,81 @@ def serve_control(port):
             if not ctrl:
                 self._json({"ok": False, "error": "not casting to DLNA"})
                 return
+            cur_pid = _read_pidfile()
+            with _state_lock:
+                cur_ep = state.get("epoch") or 0
+            with _tv_cv:
+                _tv_cache["cmd_waiters"] += 1
             try:
                 if act == "pause":
                     soap(ctrl, "Pause", "<InstanceID>0</InstanceID>")
+                    with _tv_cv:
+                        _tv_cache.update(pid=cur_pid, epoch=cur_ep, gen=_tv_cache["gen"] + 1,
+                                         state="PAUSED_PLAYBACK", at=time.monotonic(), cmd_wall=time.time())
                     self._json({"ok": True, "state": "PAUSED_PLAYBACK"})
                 elif act == "play":
                     soap(ctrl, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+                    with _tv_cv:
+                        _tv_cache.update(pid=cur_pid, epoch=cur_ep, gen=_tv_cache["gen"] + 1,
+                                         state="PLAYING", at=time.monotonic(), cmd_wall=time.time())
                     self._json({"ok": True, "state": "PLAYING"})
                 elif act == "toggle":
-                    st = transport_state(ctrl)
+                    with _tv_cv:
+                        cached_st = (_tv_cache["state"]
+                                     if (_tv_cache["pid"] == cur_pid and _tv_cache["epoch"] == cur_ep
+                                         and time.monotonic() - _tv_cache["at"] < 2.5
+                                         and _tv_cache["state"] in ("PLAYING", "PAUSED_PLAYBACK"))
+                                     else "")
+                    st = cached_st or transport_state(ctrl)
                     if st == "PAUSED_PLAYBACK":
                         soap(ctrl, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
-                        self._json({"ok": True, "state": "PLAYING"})
+                        nxt_st = "PLAYING"
                     else:
                         soap(ctrl, "Pause", "<InstanceID>0</InstanceID>")
-                        self._json({"ok": True, "state": "PAUSED_PLAYBACK"})
+                        nxt_st = "PAUSED_PLAYBACK"
+                    with _tv_cv:
+                        _tv_cache.update(pid=cur_pid, epoch=cur_ep, gen=_tv_cache["gen"] + 1,
+                                         state=nxt_st, at=time.monotonic(), cmd_wall=time.time())
+                    self._json({"ok": True, "state": nxt_st})
                 elif act == "seek":
                     t = max(0.0, float((q.get("t", ["0"])[0]) or 0))
-                    pinfo = _tv_position_info(ctrl)
-                    if pinfo["dur"] > 2:
-                        t = min(t, pinfo["dur"] - 2.0)
+                    with _tv_cv:
+                        cached_dur = (_tv_cache["dur"]
+                                      if (_tv_cache["pid"] == cur_pid and _tv_cache["epoch"] == cur_ep
+                                          and _tv_cache["dur"] > 2)
+                                      else 0.0)
+                    dur = cached_dur or _tv_position_info(ctrl)["dur"]
+                    if dur > 2:
+                        t = min(t, dur - 2.0)
                     hms = _fmt_hms(t)
                     soap(ctrl, "Seek", f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{hms}</Target>")
+                    with _tv_cv:
+                        _tv_cache.update(pid=cur_pid, epoch=cur_ep, gen=_tv_cache["gen"] + 1,
+                                         pos=t, dur=dur or _tv_cache["dur"], at=time.monotonic(), cmd_wall=time.time())
                     log(f"tv/control: Seek -> {hms}")
                     self._json({"ok": True, "pos": t, "target": hms})
                 elif act == "skip":
                     delta = float((q.get("delta", ["0"])[0]) or 0)
-                    pinfo = _tv_position_info(ctrl)
+                    now_m = time.monotonic()
+                    with _tv_cv:
+                        age = now_m - _tv_cache["at"]
+                        if (_tv_cache["pid"] == cur_pid and _tv_cache["epoch"] == cur_ep
+                                and age < 1.2 and _tv_cache["dur"] > 2):
+                            est_pos = _tv_cache["pos"] + (age if _tv_cache["state"] == "PLAYING" else 0.0)
+                            pinfo = {"pos": est_pos, "dur": _tv_cache["dur"]}
+                        else:
+                            pinfo = None
+                    if pinfo is None:
+                        pinfo = _tv_position_info(ctrl)
                     t = max(0.0, pinfo["pos"] + delta)
                     if pinfo["dur"] > 2:
                         t = min(t, pinfo["dur"] - 2.0)
                     hms = _fmt_hms(t)
                     soap(ctrl, "Seek", f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{hms}</Target>")
+                    with _tv_cv:
+                        _tv_cache.update(pid=cur_pid, epoch=cur_ep, gen=_tv_cache["gen"] + 1,
+                                         pos=t, dur=pinfo["dur"] or _tv_cache["dur"],
+                                         at=time.monotonic(), cmd_wall=time.time())
                     log(f"tv/control: Skip {delta:+.0f}s -> {hms}")
                     self._json({"ok": True, "pos": t, "target": hms})
                 elif act == "volume":
@@ -4058,23 +5883,36 @@ def serve_control(port):
                     rc = _rendering_url(ctrl)
                     _soap_rc(rc, "SetVolume",
                              f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>{lvl}</DesiredVolume>")
+                    with _tv_cv:
+                        _tv_cache.update(volume=lvl, vol_at=time.monotonic())
                     self._json({"ok": True, "volume": lvl})
                 elif act == "mute":
                     rc = _rendering_url(ctrl)
                     raw = (q.get("muted", ["toggle"])[0]).strip().lower()
                     if raw == "toggle":
-                        cur = _tv_volume_info(ctrl)["muted"]
+                        with _tv_cv:
+                            has_cached = (_tv_cache["pid"] == cur_pid and _tv_cache["epoch"] == cur_ep
+                                          and _tv_cache["vol_at"] > 0 and (time.monotonic() - _tv_cache["vol_at"]) < 10.0)
+                            cur = _tv_cache["muted"] if has_cached else None
+                        if cur is None:
+                            cur = _tv_mute_only(ctrl)
                         nxt = not cur
                     else:
                         nxt = raw in ("1", "true", "yes")
                     _soap_rc(rc, "SetMute",
                              f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredMute>{1 if nxt else 0}</DesiredMute>")
+                    with _tv_cv:
+                        _tv_cache.update(muted=nxt, vol_at=time.monotonic())
                     self._json({"ok": True, "muted": nxt})
                 else:
                     self._json({"ok": False, "error": f"unknown action: {act}"}, 400)
             except Exception as e:
                 log(f"tv/control {act} failed: {type(e).__name__}: {e}")
                 self._json({"ok": False, "error": str(e)}, 500)
+            finally:
+                with _tv_cv:
+                    _tv_cache["cmd_waiters"] -= 1
+                    _tv_cv.notify_all()
 
         def _quit(self, q):
             # Graceful self-shutdown so an installer can replace our exe without killing us from
@@ -4096,24 +5934,149 @@ def serve_control(port):
                                   cinfo.get("model"), cinfo.get("name"))
                     kill_previous_proxy()   # stop the detached cast child so it frees the exe too
                     _safe_unlink(PIDFILE)
+                    awake_guard.release()
                 except Exception:
                     pass
                 os._exit(0)
             threading.Thread(target=_shutdown, daemon=True).start()
 
-    def _dev_loop():
-        while True:
+    class RemoteHandler(_RemoteMixin, http.server.BaseHTTPRequestHandler):
+        """Dedicated LAN HTTP handler for the phone remote UI. Only accepts private/LAN/Tailscale
+        client IPs and ONLY exposes /remote* endpoints (never /cast, /quit, or /devices)."""
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *a):
+            pass
+
+        def _json(self, obj, code=200):
+            body = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
             try:
-                _refresh_devices()
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def _gate(self):
+            if not _is_private_client(self.client_address[0]):
+                self._json({"ok": False, "error": "forbidden"}, 403)
+                return False
+            if not _remote_host_ok(self.headers.get("Host", ""), allow_lan=True):
+                self._json({"ok": False, "error": "forbidden"}, 403)
+                return False
+            return True
+
+        def do_GET(self):
+            if not self._gate():
+                return
+            u = urllib.parse.urlparse(self.path)
+            q = urllib.parse.parse_qs(u.query)
+            if u.path == "/":
+                self.send_response(302)
+                self.send_header("Location", "/remote")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self._serve_remote_get(u.path, q):
+                return
+            self._json({"ok": False, "error": "not found"}, 404)
+
+        def do_POST(self):
+            if not self._gate():
+                return
+            u = urllib.parse.urlparse(self.path)
+            try:
+                length = int(self.headers.get("Content-Length", 0) or 0)
+            except ValueError:
+                length = 0
+            if u.path == "/remote/subtitles":
+                return self._subtitle_post(u.path, length)
+            if length > 16384:
+                self._json({"ok": False, "error": "request too large"}, 413)
+                return
+            body = self.rfile.read(length).decode("utf-8", "replace") if length > 0 else ""
+            q = urllib.parse.parse_qs(body)
+            if self._serve_remote_post(u.path, q):
+                return
+            self._json({"ok": False, "error": "not found"}, 404)
+
+    def _standby_watchdog():
+        while True:
+            time.sleep(5)
+            try:
+                with _state_lock:
+                    alive, _snap = _sync_cast_liveness_locked()
+                    sb = standby["until"]
+                if not alive and sb and time.time() >= sb:
+                    with _state_lock:
+                        standby["until"] = 0.0
+                        standby["cap"] = 0.0
+                    awake_guard.release()
             except Exception:
                 pass
-            time.sleep(25)
-    threading.Thread(target=_dev_loop, daemon=True).start()
 
-    # Custom releases are paired with the unpacked extension.
-    threading.Thread(target=_refresh_ytdlp_loop, daemon=True).start()  # keeps YouTube resolves working
+    if start_bg:
+        def _dev_loop():
+            while True:
+                try:
+                    _refresh_devices()
+                except Exception:
+                    pass
+                time.sleep(25)
+        threading.Thread(target=_dev_loop, daemon=True).start()
+        threading.Thread(target=_standby_watchdog, daemon=True).start()
+        # Custom releases are paired with the unpacked extension.
+        threading.Thread(target=_refresh_ytdlp_loop, daemon=True).start()  # keeps YouTube resolves working
+
     httpd = ThreadingHTTPServer(("127.0.0.1", port), CtrlHandler)
-    log(f"control server on http://127.0.0.1:{port}  (/cast?url=  /stop  /ping  /devices)")
+    rhttpd = None
+    if remote_port is None:
+        env_rp = os.environ.get("SLC_REMOTE_PORT", "").strip()
+        try:
+            remote_port = int(env_rp) if env_rp else DEFAULT_REMOTE_PORT
+        except ValueError:
+            remote_port = DEFAULT_REMOTE_PORT
+    if remote_port and remote_port > 0:
+        for cand_port in (remote_port, remote_port + 1):
+            try:
+                rhttpd = ThreadingHTTPServer(("0.0.0.0", cand_port), RemoteHandler)
+                remote_bound["port"] = rhttpd.server_address[1]
+                break
+            except OSError as e:
+                log(f"phone remote port {cand_port} unavailable ({e})")
+    elif remote_port == 0:
+        # Ephemeral port for tests
+        try:
+            rhttpd = ThreadingHTTPServer(("127.0.0.1", 0), RemoteHandler)
+            remote_bound["port"] = rhttpd.server_address[1]
+        except OSError:
+            pass
+    ctx = {
+        "token": TOKEN,
+        "remote_token": remote_token,
+        "state": state,
+        "last_cast": last_cast,
+        "awake_guard": awake_guard,
+        "standby": standby,
+        "ext_seen": ext_seen,
+        "pending_ep": pending_ep,
+        "remote_bound": remote_bound,
+    }
+    return httpd, rhttpd, ctx
+
+
+def serve_control(port, remote_port=None):
+    httpd, rhttpd, _ctx = create_control_servers(port, remote_port=remote_port, start_bg=True)
+    if rhttpd is not None:
+        threading.Thread(target=rhttpd.serve_forever, daemon=True).start()
+        log(f"phone remote on http://{_best_lan_ip()}:{rhttpd.server_address[1]}/remote")
+    log(f"control server on http://127.0.0.1:{port}  (/cast?url=  /stop  /ping  /devices  /remote)")
     httpd.serve_forever()
 
 
@@ -6055,6 +8018,42 @@ def _make_dir_server(root, tv=""):
     return _DirHandler
 
 
+def _cast_subtitle_handler(base, tv, path, data):
+    """Serve the WebVTT track on the existing receiver-only media port."""
+    class Subtitled(base):
+        def _vtt(self):
+            if self.client_address[0] not in (tv, "127.0.0.1"):
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Range")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "text/vtt; charset=utf-8")
+            self.send_header("Content-Length", str(0 if self.command == "OPTIONS" else len(data)))
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(data)
+                event("caption-request")
+
+        def do_GET(self):
+            if self.path == path:
+                return self._vtt()
+            return super().do_GET()
+
+        def do_HEAD(self):
+            if self.path == path:
+                return self._vtt()
+            return getattr(super(), "do_HEAD", lambda: self.send_error(501))()
+
+        def do_OPTIONS(self):
+            if self.path == path:
+                return self._vtt()
+            return getattr(super(), "do_OPTIONS", lambda: self.send_error(501))()
+    return Subtitled
+
+
 def run_cast(args):
     """Cast an HLS stream (live or VOD) to the branded receiver. The helper runs an authenticating HLS
     reverse-proxy (make_hls_proxy: injects the sniffed headers/token + CORS, rewrites playlist URLs
@@ -6340,6 +8339,8 @@ def run_cast(args):
             _kind, _is_vod, _container, _ll = args.src_kind, args.src_vod, "mp4", args.src_ll
         else:
             _kind, _is_vod, _container, _ll = _classify_source(source_url, hdr_map)
+        if _kind == "dash":
+            _container, _ct_load = "mpd", "application/dash+xml"
         if _ll and not _is_vod:
             _low_latency = True   # LL-HLS live: ride near the edge with a shallow buffer so it can start
         # A live stream asked to open behind its edge is replayed from there, when its own segments are
@@ -6586,7 +8587,18 @@ def run_cast(args):
     # take media commands from this sender alone, whichever source the load opens.
     _guard_load = not getattr(args, "others", False)
 
+    subtitle_url = ""
+    if args.captions and httpd:
+        with open(CAPTIONS, "rb") as file:
+            vtt = file.read(SUBTITLE_BODY_LIMIT)
+        _safe_unlink(CAPTIONS)
+        path = "/captions-" + secrets.token_hex(8) + ".vtt"
+        httpd.RequestHandlerClass = _cast_subtitle_handler(httpd.RequestHandlerClass, args.tv, path, vtt)
+        subtitle_url = f"http://{ip}:{args.port}{path}"
+
     def _play(url, ct, **kw):
+        if subtitle_url:
+            kw.update(subtitles=subtitle_url, subtitles_lang="und")
         if _card:
             kw.setdefault("metadata", _card)
             kw["title"] = _card["title"]      # the card's title names the broadcast; the author is its subtitle
@@ -6799,6 +8811,11 @@ def run_cast(args):
                 _t = 0.0
             if _t > 0:
                 seen_t = (_t, cur_src)
+                try:
+                    with open(PROXY_STATE_FILE, "w", encoding="utf-8") as file:
+                        json.dump({"pid": os.getpid(), "pos": _t, "ts": time.time()}, file)
+                except OSError:
+                    pass
                 _lr = slc.last.get("lsr")
                 if isinstance(_lr, list) and len(_lr) >= 2:
                     try:
@@ -7141,7 +9158,7 @@ def run_proxy(args):
     if args.captions:
         try:
             with open(CAPTIONS, "rb") as file:
-                _caption = file.read(262144)
+                _caption = file.read(SUBTITLE_BODY_LIMIT)
         except OSError:
             event("caption-read-failed")
         _safe_unlink(CAPTIONS)
@@ -7174,9 +9191,12 @@ def run_proxy(args):
     event("source-check")
     _ff = _ffmpeg_bin()
     direct_cmd_fn = None
+    burn = getattr(args, "burn_subtitles", None)
     vod_dur = 0.0
     if _ff and args.media_url and src_kind == "hls" and (src_vod or ".m3u8" not in args.media_url.lower()):
-        direct_cmd_fn = lambda seek_s=0.0: _ffmpeg_hls_cmd(_ff, args.media_url, hdrs, seek_s)
+        encoder = _dash_encoder(_ff) if burn else None
+        direct_cmd_fn = lambda seek_s=0.0: _ffmpeg_hls_cmd(
+            _ff, args.media_url, hdrs, seek_s, burn=burn, encoder=encoder, quality=args.quality)
         if src_vod:
             vod_dur = float(_hls_duration(args.media_url, _parse_hdr_pairs(hdrs)) or 0.0)
     elif _ff and target.startswith("dash://") and args.media_url:
@@ -7186,10 +9206,14 @@ def run_proxy(args):
             src_vod = True
             src_kind = "dash"
             tracks = _dash_tracks(manifest, args.quality)
-            encoder = _dash_encoder(_ff) if tracks[2] else None
-            event("dash-encoder", hardware=encoder == "h264_qsv", transcode=bool(encoder))
+            src_height = _dash_selected_height(manifest, tracks[0])
+            encoder = _dash_encoder(_ff) if burn or tracks[2] else None
+            event("dash-encoder", hardware=encoder in ("h264_vaapi", "h264_qsv"), transcode=bool(encoder))
+            dash_cfg = {"url": args.media_url, "tracks": tracks, "encoder": encoder, "fast_probe": True}
             direct_cmd_fn = lambda seek_s=0.0: _ffmpeg_hls_cmd(
-                _ff, args.media_url, hdrs, seek_s, dash=True, tracks=tracks, encoder=encoder)
+                _ff, dash_cfg["url"], hdrs, seek_s, dash=True,
+                tracks=dash_cfg["tracks"], encoder=dash_cfg["encoder"],
+                quality=args.quality, src_height=src_height, fast_probe=dash_cfg["fast_probe"], burn=burn)
             event("dash-vod", duration=vod_dur)
     # YouTube's live segments carry no PCR clock, and a television's demuxer may not play such a
     # stream for long; rewritten through ffmpeg on the way, the stream gets a clock and regular
@@ -7200,27 +9224,74 @@ def run_proxy(args):
                                                               is_vod=src_vod, duration=vod_dur))
     httpd.caption_base = local_url
     httpd.dash_buffer = None
+    httpd.manifest_server = None
     if src_kind == "dash" and direct_cmd_fn:
         httpd.dash_lock = threading.Lock()
         httpd.prepared = None
         httpd.dash_seek = 0
-        httpd.dash_buffer = _DashBuffer(direct_cmd_fn())
-        if not httpd.dash_buffer.prime():
+        # Always serve the already-fetched MPD locally with Content-Length (pruned to the selected
+        # video + audio tracks when safe), avoiding FFmpeg's chunked-MPD exit 251 and multi-track probes.
+        httpd.manifest_server, dash_cfg["url"] = _serve_dash_manifest(
+            manifest, args.media_url, track_indices=(tracks[0], tracks[1]))
+        if getattr(httpd.manifest_server, "pruned", False):
+            dash_cfg["tracks"] = (0, 0, tracks[2], tracks[3])
+            event("dash-manifest-pruned")
+        httpd.dash_buffer = _DashBuffer(direct_cmd_fn(), start_sec=0.0)
+        ready = httpd.dash_buffer.prime()
+        if not ready:
             httpd.dash_buffer.close()
+            event("dash-manifest-retry")
+            # Fallback #1: unpruned fixed-length MPD + full probe (and alternate encoder if VAAPI failed).
+            if httpd.manifest_server:
+                try:
+                    httpd.manifest_server.shutdown()
+                    httpd.manifest_server.server_close()
+                except Exception:
+                    pass
+            httpd.manifest_server, dash_cfg["url"] = _serve_dash_manifest(manifest, args.media_url)
+            dash_cfg["tracks"] = tracks
+            dash_cfg["fast_probe"] = False
+            if dash_cfg["encoder"] == "h264_vaapi":
+                alt_enc = _dash_encoder(_ff, skip=("h264_vaapi",))
+                if alt_enc:
+                    dash_cfg["encoder"] = alt_enc
+            httpd.dash_buffer = _DashBuffer(direct_cmd_fn(), start_sec=0.0)
+            ready = httpd.dash_buffer.prime()
+        if not ready:
+            httpd.dash_buffer.close()
+            if httpd.manifest_server:
+                try:
+                    httpd.manifest_server.shutdown()
+                    httpd.manifest_server.server_close()
+                except Exception:
+                    pass
             event("dash-start-failed")
             httpd.server_close()
             return
+        # Don't let a recovered startup retry flag later playback as a source fault.
+        _PUSH["failed"] = False
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log(f"live HTTP server at {local_url} (live-edge={args.live_edge}, quality={args.quality}"
         + (f", ffmpeg {src_kind}->mpegts VOD dur={vod_dur:.0f}s" if (direct_cmd_fn and vod_dur > 0)
            else (", ffmpeg HLS->mpegts" if direct_cmd_fn else (", remuxed with a clock" if _remux else ""))) + ")")
     _safe_unlink(PROXY_CTL_FILE)
+    _safe_unlink(PROXY_STATE_FILE)
     if direct_cmd_fn and vod_dur > 0:
         try:
             with open(PROXY_SEEK_FILE, "w", encoding="utf-8") as _sf:
                 _sf.write("dash" if src_kind == "dash" else "vod")
         except OSError:
             pass
+
+    def _publish_tv_state(st_val, pos_val, dur_val):
+        try:
+            tmp = PROXY_STATE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"pid": os.getpid(), "state": st_val, "pos": pos_val, "dur": dur_val, "ts": time.time()}, f)
+            os.replace(tmp, PROXY_STATE_FILE)
+        except OSError:
+            pass
+
     event("tv-connect")
     try:
         set_and_play(control_url, local_url, args.title or f"LIVE: {args.url}", duration=vod_dur)
@@ -7241,11 +9312,123 @@ def run_proxy(args):
     event("cast-start", duration=vod_dur)
     DLNA_MAX_RETRIES = 3
     ctl_mtime = 0.0
-    pending_seek = float(args.start_at) if (vod_dur > 0 and getattr(args, "start_at", -1.0) >= 1.0) else None
+    init_start_at = float(args.start_at) if (vod_dur > 0 and getattr(args, "start_at", -1.0) >= 1.0) else None
+    pending_seek = init_start_at
+    resume_pending = init_start_at is not None
+
+    # Non-blocking async DASH seek coordinator (newest seek wins, cancels previous warmer immediately).
+    seek_lock = threading.Lock()
+    seek_state = {
+        "gen": 0, "target": None, "t0": 0.0, "active_warm": None,
+        "ready_gen": 0, "sent_gen": 0, "sent_target": None, "sent_t0": 0.0,
+        "resume_retries": 0, "stopped": False,
+    }
+
+    def _cancel_active_warm_locked():
+        w = seek_state.get("active_warm")
+        if w is not None:
+            seek_state["active_warm"] = None
+            try:
+                w.close()
+            except Exception:
+                pass
+
+    def _launch_dash_seek(target_s, *, is_resume=False, send_when_ready=True):
+        """Warm target_s asynchronously (or hit RAM in <1ms) without blocking TV polling."""
+        target_i = int(round(target_s))
+        t0 = time.monotonic()
+        with seek_lock:
+            if seek_state["stopped"]:
+                return
+            seek_state["gen"] += 1
+            my_gen = seek_state["gen"]
+            seek_state["target"] = target_i
+            seek_state["t0"] = t0
+            _cancel_active_warm_locked()
+        event("seek-queued", gen=my_gen, pos=target_i)
+
+        def _worker():
+            # 1. Check PTS/IDR-indexed RAM buffer first -> instant seek (<1ms, zero FFmpeg spawn!)
+            ram_hit = None
+            with httpd.dash_lock:
+                buf = httpd.dash_buffer
+                if buf is not None and target_i > 0:
+                    ram_hit = buf.find_ram_seek(target_i)
+            if ram_hit is not None:
+                event("seek-ram-hit", gen=my_gen, pos=target_i, ms=round((time.monotonic() - t0) * 1000, 1))
+            else:
+                event("seek-warm-start", gen=my_gen, pos=target_i, ms=round((time.monotonic() - t0) * 1000, 1))
+                warm = _DashBuffer(direct_cmd_fn(target_i), start_sec=float(target_i))
+                with seek_lock:
+                    if seek_state["gen"] != my_gen or seek_state["stopped"]:
+                        warm.close()
+                        return
+                    seek_state["active_warm"] = warm
+                ok_prime = warm.prime()
+                with seek_lock:
+                    if seek_state["active_warm"] is warm:
+                        seek_state["active_warm"] = None
+                    stale = (seek_state["gen"] != my_gen or seek_state["stopped"])
+                if stale:
+                    warm.close()
+                    return
+                if not ok_prime:
+                    warm.close()
+                    event("seek-warm-timeout", gen=my_gen, pos=target_i, ms=round((time.monotonic() - t0) * 1000, 1))
+                    event("seek-not-ready", pos=target_i)
+                    # Don't silently discard a timed-out initial resume; retry once with full probe.
+                    if is_resume:
+                        with seek_lock:
+                            can_retry = (seek_state["resume_retries"] < 1 and seek_state["gen"] == my_gen
+                                         and not seek_state["stopped"])
+                            if can_retry:
+                                seek_state["resume_retries"] += 1
+                        if can_retry:
+                            _launch_dash_seek(target_i, is_resume=True, send_when_ready=send_when_ready)
+                    return
+                event("seek-warm-ready", gen=my_gen, pos=target_i, blocks=warm.end,
+                      ms=round((time.monotonic() - t0) * 1000, 1))
+                with httpd.dash_lock:
+                    if httpd.prepared:
+                        httpd.prepared[1].close()
+                    httpd.prepared = (target_i, warm)
+            with seek_lock:
+                if seek_state["gen"] != my_gen or seek_state["stopped"]:
+                    return
+                seek_state["ready_gen"] = my_gen
+            if not send_when_ready:
+                return
+            if not _same_track(control_url, local_url):
+                event("seek-track-mismatch", gen=my_gen, pos=target_i, ms=round((time.monotonic() - t0) * 1000, 1))
+                event("seek-not-ready", pos=target_i)
+                return
+            with seek_lock:
+                if seek_state["gen"] != my_gen or seek_state["stopped"]:
+                    return
+            _hms = f"{target_i // 3600}:{(target_i % 3600) // 60:02d}:{target_i % 60:02d}"
+            try:
+                soap(control_url, "Seek",
+                     f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{_hms}</Target>")
+                with seek_lock:
+                    seek_state["sent_gen"] = my_gen
+                    seek_state["sent_target"] = target_i
+                    seek_state["sent_t0"] = t0
+                event("seek-sent", gen=my_gen, pos=target_i, ms=round((time.monotonic() - t0) * 1000, 1))
+                log(f"dlna: Seek REL_TIME -> {_hms}")
+            except Exception as _se:
+                log(f"dlna: Seek REL_TIME -> {_hms} failed ({type(_se).__name__}: {_se})")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    # Pre-warm start_at in parallel while the TV connects and probes t=0!
+    if init_start_at is not None and getattr(httpd, "dash_buffer", None):
+        _launch_dash_seek(init_start_at, is_resume=True, send_when_ready=False)
+
     tick = 0
+    POLL_MOD = 20  # 20 * 0.1s = 2.0s TV SOAP poll cadence, with 0.1s seek-command responsiveness
     try:
         while True:
-            time.sleep(0.4)
+            time.sleep(0.1)
             tick += 1
             # Poll control file for seek requests from Chrome extension (auto-start or [Position] / [Start] button)
             if vod_dur > 0:
@@ -7256,10 +9439,17 @@ def run_proxy(args):
                         with open(PROXY_CTL_FILE, encoding="utf-8") as _cf:
                             _req = json.load(_cf)
                         if _req.get("go") == "seek":
-                            pending_seek = max(0.0, min(float(_req.get("t", 0.0)), max(0.0, vod_dur - 2.0)))
+                            _target = max(0.0, min(float(_req.get("t", 0.0)), max(0.0, vod_dur - 2.0)))
+                            if getattr(httpd, "dash_buffer", None) and played:
+                                # Kick off non-blocking warm/RAM-hit immediately without waiting for poll!
+                                resume_pending = False
+                                pending_seek = None
+                                _launch_dash_seek(_target, is_resume=False, send_when_ready=True)
+                            else:
+                                pending_seek = _target
                 except (OSError, ValueError, TypeError):
                     pass
-            if tick % 5 != 0 and pending_seek is None:
+            if tick % POLL_MOD != 0 and pending_seek is None:
                 continue
             st = transport_state(control_url)
             if st in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK"):
@@ -7267,16 +9457,29 @@ def run_proxy(args):
                 if st != "TRANSITIONING":
                     last_active = st
                     loss = False
-                if not vod_dur and tick % 5 == 0:
+                if not vod_dur and tick % POLL_MOD == 0:
+                    _publish_tv_state(st, 0.0, 0.0)
                     event(st, sent=_PUSH["sent"], queued=_PUSH["queued"])
-                if vod_dur and tick % 5 == 0:
+                if vod_dur and tick % POLL_MOD == 0:
                     pos = _tv_position_info(control_url)["pos"]
+                    _publish_tv_state(st, pos, vod_dur)
                     if 0 < pos <= vod_dur and st != "TRANSITIONING":
-                        last_pos = pos
-                        _checkpoint(args.url, pos, vod_dur, st, retries)
+                        # Don't overwrite the saved checkpoint with initial t=0 playback while resume is pending.
+                        if resume_pending and init_start_at is not None and pos < max(5.0, init_start_at - 10.0):
+                            pass
+                        else:
+                            resume_pending = False
+                            last_pos = pos
+                            _checkpoint(args.url, pos, vod_dur, st, retries)
+                        with seek_lock:
+                            if (seek_state["sent_target"] is not None and st == "PLAYING"
+                                    and abs(pos - seek_state["sent_target"]) <= 8.0):
+                                event("seek-playing", gen=seek_state["sent_gen"], pos=pos,
+                                      ms=round((time.monotonic() - seek_state["sent_t0"]) * 1000, 1))
+                                seek_state["sent_target"] = None
                     event(st, pos=pos, duration=vod_dur, sent=_PUSH["sent"], queued=_PUSH["queued"],
                           media=round(_PUSH["media"], 1), idle=round(time.monotonic()-_PUSH.get("last",time.monotonic()),1))
-            elif tick % 5 == 0:
+            elif tick % POLL_MOD == 0:
                 gone += 1
                 stopped = st in ("STOPPED", "NO_MEDIA", "NO_MEDIA_PRESENT")
                 loss |= not stopped
@@ -7328,37 +9531,65 @@ def run_proxy(args):
             if pending_seek is not None and played and st in ("PLAYING", "PAUSED_PLAYBACK"):
                 _s = int(round(pending_seek))
                 _hms = f"{_s // 3600}:{(_s % 3600) // 60:02d}:{_s % 60:02d}"
-                pending_seek = None
                 if getattr(httpd, "dash_buffer", None):
-                    # Keep the current picture moving until the destination is ready.
-                    warm = _DashBuffer(direct_cmd_fn(_s))
-                    if not warm.prime() or not _same_track(control_url, local_url):
-                        warm.close()
-                        event("seek-not-ready", pos=_s)
-                        continue
+                    # Check if our parallel pre-warm for this exact target is already ready!
                     with httpd.dash_lock:
-                        if httpd.prepared:
-                            httpd.prepared[1].close()
-                        httpd.prepared = (_s, warm)
-                try:
-                    soap(control_url, "Seek",
-                         f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{_hms}</Target>")
-                    event("seek-sent", pos=_s)
-                    log(f"dlna: Seek REL_TIME -> {_hms}")
-                except Exception as _se:
-                    log(f"dlna: Seek REL_TIME -> {_hms} failed ({type(_se).__name__}: {_se})")
+                        pre_ready = bool(httpd.prepared and abs(httpd.prepared[0] - _s) < 1.5)
+                    with seek_lock:
+                        in_flight = (seek_state["active_warm"] is not None and seek_state["target"] == _s)
+                    if pre_ready:
+                        pending_seek = None
+                        if not _same_track(control_url, local_url):
+                            event("seek-track-mismatch", pos=_s)
+                            event("seek-not-ready", pos=_s)
+                            continue
+                        try:
+                            soap(control_url, "Seek",
+                                 f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{_hms}</Target>")
+                            with seek_lock:
+                                seek_state["sent_gen"] = seek_state["gen"]
+                                seek_state["sent_target"] = _s
+                                seek_state["sent_t0"] = seek_state["t0"] or time.monotonic()
+                            event("seek-sent", gen=seek_state["gen"], pos=_s,
+                                  ms=round((time.monotonic() - (seek_state["t0"] or time.monotonic())) * 1000, 1))
+                            log(f"dlna: Seek REL_TIME -> {_hms}")
+                        except Exception as _se:
+                            log(f"dlna: Seek REL_TIME -> {_hms} failed ({type(_se).__name__}: {_se})")
+                    elif not in_flight:
+                        pending_seek = None
+                        _launch_dash_seek(_s, is_resume=resume_pending, send_when_ready=True)
+                    # Else: pre-warm still running in background; keep pending_seek until ready!
+                else:
+                    pending_seek = None
+                    try:
+                        soap(control_url, "Seek",
+                             f"<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{_hms}</Target>")
+                        event("seek-sent", pos=_s)
+                        log(f"dlna: Seek REL_TIME -> {_hms}")
+                    except Exception as _se:
+                        log(f"dlna: Seek REL_TIME -> {_hms} failed ({type(_se).__name__}: {_se})")
     except KeyboardInterrupt:
         try:
             soap(control_url, "Stop", "<InstanceID>0</InstanceID>")
         except Exception:
             pass
+    with seek_lock:
+        seek_state["stopped"] = True
+        _cancel_active_warm_locked()
     if getattr(httpd, "dash_buffer", None):
         httpd.dash_buffer.close()
         if httpd.prepared:
             httpd.prepared[1].close()
+    if getattr(httpd, "manifest_server", None):
+        try:
+            httpd.manifest_server.shutdown()
+            httpd.manifest_server.server_close()
+        except Exception:
+            pass
     httpd.shutdown()
     _safe_unlink(PROXY_SEEK_FILE)
     _safe_unlink(PROXY_CTL_FILE)
+    _safe_unlink(PROXY_STATE_FILE)
     try:
         os.remove(PIDFILE)
     except OSError:
@@ -7388,6 +9619,7 @@ def main():
     ap.add_argument("--tv", default=DEFAULT_TV, help="DLNA renderer IP (the extension sets this per device)")
     ap.add_argument("--dlna-control", default="", help=argparse.SUPPRESS)   # the renderer's AVTransport control url, as discovered
     ap.add_argument("--quality", default="best", help="streamlink quality (best, 720p60, ...)")
+    ap.add_argument("--burn-subtitles", choices=("small", "medium", "large"), help=argparse.SUPPRESS)
     ap.add_argument("--captions", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--proxy", action="store_true", help="serve as MPEG-TS via our live HTTP server")
     ap.add_argument("--port", type=int, default=8088, help="local proxy port")
@@ -7423,12 +9655,15 @@ def main():
     ap.add_argument("--cast-model", default="", help=argparse.SUPPRESS)
     ap.add_argument("--serve", action="store_true", help="run the local control server for the browser extension")
     ap.add_argument("--control-port", type=int, default=9988, help="control server port (localhost)")
+    ap.add_argument("--remote-port", type=int, default=None, help="LAN phone remote port (default 9989)")
+    ap.add_argument("--no-remote", action="store_true", help="disable the LAN phone remote listener")
     args = ap.parse_args()
     if args.low_latency:
         args.live_edge = 1
 
     if args.serve:
-        serve_control(args.control_port)
+        rp = -1 if args.no_remote else args.remote_port
+        serve_control(args.control_port, remote_port=rp)
     elif args.stop:
         run_stop(args)
     elif args.cast:

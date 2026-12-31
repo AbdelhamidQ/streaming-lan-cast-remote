@@ -7,6 +7,31 @@ A modified, self-contained edition of [Streaming LAN Cast](https://github.com/fa
 
 ---
 
+## Subtitles and phone editing · Remote 0.5.17.5
+
+Update the helper, phone page and unpacked extension together. Restart the helper, reload the extension and refresh the phone page. The phone needs a connection to the paired helper even when the TV is off.
+
+1. Before or during playback, open **Subtitles** in the extension and choose a player track or a UTF-8 SRT, WebVTT, ASS or SSA file. For a site's OpenSubtitles menu, select a language in the player first, then reopen the popup and use **Scan again**. This checks recently downloaded subtitle files and the tab's HLS and DASH manifests. During playback, select **Apply to TV** to switch tracks. There is no separate subtitle search account or service.
+2. Open **More tracks for the phone** to check extra languages for this video. **Always include loaded player tracks** also copies readable tracks from accessible videos in the tab on future casts. You can start with **Off** and choose a copied track later. Automatic episode navigation tries to match the preferred player label among tracks already loaded on the next page.
+3. In the paired phone remote, open **Subtitles** below the skip buttons. When only **Off** is listed, use **Add file** or send a track from the extension. Choose a language, **Off**, **Add file** or **New**. Negative delay shows text earlier and positive delay shows it later. Under **Edit lines**, find text or tap **At TV time**, change text and start/end seconds, and add or delete lines. Times are measured from the beginning of the video before the track delay. **Save SRT** downloads a copy including the delay.
+4. **Apply to TV** restarts playback and requests the current position. Seekable movies can take a few seconds to resume. Live and non-seekable sources can restart at the live edge or beginning. **Reload** discards your draft. If playback has stopped, **Save for resume** stores edits without contacting the TV. With no previous cast, use **Save SRT** before leaving the page.
+
+**Testing on a TV** — Start a short HLS or DASH movie and select **TV native**. Samsung DLNA gets a separate SRT file and Google Cast gets WebVTT. The phone can report **TV requested file** when the receiver fetches it. Only the screen can confirm that the TV actually displays the text. If the DLNA TV ignores the file, select **Burn into video** on the phone and apply. This requires an on-demand HLS or static DASH source, FFmpeg with libass, and an H.264 encoder. It re-encodes the video and can reduce resolution or change HDR and image quality. Test a seek, a delay change, and switching back to **Off**.
+
+**Limits and privacy** — The helper stores the latest video's tracks in the private reconnect snapshot. Paired phones can read and edit them. A new cast replaces that collection, so export edits you want to keep. Up to 12 tracks, 2 MiB per track, 15,000 cues per track and 5 MiB total after normalization. Subtitle downloads run in the browser without replaying cookies. Some sites require enabling captions in the player or using a file. Playlist support covers simple unencrypted on-demand HLS WebVTT playlists up to 300 segments and standalone text files linked from DASH. Embedded image captions, protected tracks and advanced ASS styling are unsupported.
+
+## Phone Remote & Lid-Closed Casting · Remote 0.5.17.4
+
+Start a movie or video from your laptop, scan the QR code in the extension popup, close the laptop lid, and control playback from your phone.
+
+- **Instant QR pairing & 6-digit PIN:** Click **Control from phone** (or the phone icon in the popup header) to show an offline QR code and a 6-digit pairing PIN. The phone remote uses its own per-install token (`~/.streaming-lan-cast/remote-token`), separate from the main extension token, and can be reset anytime from the popup.
+- **Works over local Wi-Fi or Tailscale Serve HTTPS:** The helper serves the mobile web app on your LAN at `http://<laptop-ip>:9989/remote` (restricted to private/LAN/Tailscale IPs and remote-only endpoints; disable with `--no-remote` or change via `--remote-port` / `SLC_REMOTE_PORT`) AND at `/remote` on your configured `SLC_SERVE_HOST` Tailscale Serve HTTPS URL. Add it to your phone's home screen as a PWA.
+- **Reconnect from your phone:** The helper keeps the last cast's server-side launch snapshot (`~/.streaming-lan-cast/last-cast.json`, `0600`) and caption sidecar (`last-captions.srt`). If the TV drops or freezes while the laptop lid is closed, tap **Reconnect & resume** on your phone to re-verify the TV, check stream freshness, and resume 3 seconds before the last confirmed position (or **Start from 0:00**). If a site's signed media link expired upstream (401/403/410), the phone tells you directly.
+- **Closing the laptop lid:**
+  - **Linux (systemd-logind):** The helper automatically inhibits `sleep:handle-lid-switch` while casting AND keeps a **20-minute reconnect standby window** after an unexpected disconnect so the laptop does not suspend before you tap Reconnect on your phone. Tapping **Stop casting** or **Let sleep** releases the lock immediately.
+  - **Windows / macOS:** Operating system lid-close sleep cannot be overridden from user space; keep the laptop plugged in with lid-close set to *Do nothing* (Windows) or clamshell mode (macOS).
+- **Episode navigation from phone:** When the laptop browser extension is running, **Previous ep** / **Next ep** buttons appear on the phone remote as well.
+
 ## Playback and recovery · Remote 0.5.17.3
 
 The popup tracks source detection, preparation, TV connection and playback. Click the status bar to see details. After playback starts, the buffer reading shows data queued on the laptop. If the TV goes quiet, the popup shows the last confirmed position when available. A closed connection alone cannot distinguish a TV remote stop from an interruption.
@@ -22,10 +47,9 @@ Use the matching unpacked extension and helper. Reload the extension after updat
 - For DLNA HLS and DASH movies with a known duration the helper records the last valid TV time about every two seconds, even with the popup closed. Open the same page, select your TV and use **Reconnect & resume** to start three seconds earlier. The page URL must match exactly. Multiple videos on one URL share a checkpoint.
 - **Playback & diagnostics** includes auto reconnect (on by default), history clearing and a local event export. Recovery requires evidence of a source failure, starvation or lost TV contact, and the TV must still identify the same stream. The helper tries up to three times per cast. Stop cancels the cast. Expired URLs can require refreshing the page and playing briefly to detect a fresh source.
 - Browser sync is opt-in. **Paused standby** follows the TV with a paused video. **Two-way** plays both, including audio, and sends detected browser seeks and playback changes to the TV. It can drift or buffer. The original tab must contain a single matching HTML video, including accessible frames. Players with inaccessible internals or several matching videos are skipped.
-- Before casting, **Captions** offers loaded HTML text tracks and UTF-8 SRT or WebVTT upload with a timing offset. The helper advertises a Samsung SRT sidecar to the receiver. TV firmware determines whether it appears. Captions are per cast. Large files can exceed the 256 KiB encoded request limit.
 - Local files under `~/.streaming-lan-cast/` include `progress.json` (50 hashed page keys), `recovery.json` and `events.jsonl` (2 MB plus one rotated copy). **Export events** includes up to 2,000 recent events without page URLs or headers. Keep the older raw system-temp logs private. Clearing history during playback allows the next sample to record the active video again.
 
-Run `python -m unittest discover -s tests` for simulated TV tests.
+Run `python -m unittest discover -s tests` for simulated TV tests and `node tests/subtitles.cjs` for browser track handling. To render synthetic HLS and DASH clips and verify subtitle frames before and after a seek, run `SLC_TEST_FFMPEG=1 python -m unittest discover -s tests` with FFmpeg, libass and libx264 installed.
 
 ## What's Added Over Upstream (`v0.5.17`)
 
@@ -53,6 +77,7 @@ Run `python -m unittest discover -s tests` for simulated TV tests.
 ```text
 streaming-lan-cast-remote/
 ├── helper/
+│   ├── remote.html                   # Paired phone remote and subtitle editor
 │   └── streaming-lan-cast-helper.py   # Patched local helper (127.0.0.1:9988 + DLNA proxy)
 ├── extension/                         # Unpacked Chrome / Edge / Brave MV3 extension
 ├── scripts/

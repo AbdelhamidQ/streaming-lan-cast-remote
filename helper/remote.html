@@ -1,0 +1,2242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e131a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/remote/manifest.webmanifest">
+<link rel="icon" href="/remote/icon.svg" type="image/svg+xml">
+<title>LAN Cast Remote</title>
+<style>
+  :root {
+    --bg: #0e131a;
+    --surface: #161d27;
+    --recess: #111720;
+    --control: #212b38;
+    --control-active: #2a3747;
+    --border: #283445;
+    --fg: #eef3fa;
+    --muted: #8b9db4;
+    --accent: #5eead4;
+    --accent-fg: #082320;
+    --accent-soft: #132c2b;
+    --accent-border: #2d7a70;
+    --danger: #e14949;
+    --danger-soft: #2c1618;
+    --danger-border: #7f292b;
+    --warn: #f5b963;
+    --warn-soft: #2b2214;
+    --warn-border: #7a5a26;
+    --track: #253141;
+    --tick: #324256;
+    --tick-med: #4c6078;
+    --radius: 16px;
+    --radius-sm: 11px;
+  }
+  :root[data-theme="light"] {
+    --bg: #f3f6fa;
+    --surface: #ffffff;
+    --recess: #eef3f8;
+    --control: #e8eef4;
+    --control-active: #dbe4ee;
+    --border: #d4dee8;
+    --fg: #121a24;
+    --muted: #56687e;
+    --accent: #0d7a6c;
+    --accent-fg: #ffffff;
+    --accent-soft: #e6f5f2;
+    --accent-border: #7ec8bc;
+    --danger: #c62828;
+    --danger-soft: #fdecec;
+    --danger-border: #e5a3a3;
+    --warn: #9a5b08;
+    --warn-soft: #fef6e7;
+    --warn-border: #e4c07a;
+    --track: #dbe4ee;
+    --tick: #c2cfde;
+    --tick-med: #93a6bc;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100dvh;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    display: flex;
+    justify-content: center;
+    padding: max(12px, env(safe-area-inset-top)) 14px max(22px, env(safe-area-inset-bottom));
+  }
+  .shell {
+    width: 100%;
+    max-width: 440px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  [hidden] { display: none !important; }
+  button, input {
+    font: inherit;
+    color: inherit;
+    touch-action: manipulation;
+  }
+  button {
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: var(--control);
+    color: var(--fg);
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 44px;
+    padding: 0 14px;
+    user-select: none;
+    transition: background .12s ease, border-color .12s ease, opacity .12s ease;
+  }
+  button:active:not(:disabled) { background: var(--control-active); }
+  button:disabled { opacity: 0.4; cursor: default; }
+  button:focus-visible, input:focus-visible, [role="slider"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  button.primary { background: var(--accent); color: var(--accent-fg); }
+  button.primary:active:not(:disabled) { opacity: 0.88; }
+  button.outline { background: transparent; border-color: var(--border); }
+  button.outline:active:not(:disabled) { background: var(--control); }
+  button.danger-outline { background: transparent; border-color: var(--border); color: var(--fg); }
+  button.danger-outline.armed { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+  button.icon-btn {
+    width: 38px;
+    min-height: 38px;
+    padding: 0;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    flex: none;
+  }
+  svg.ico {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 40px;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .brand svg { color: var(--accent); width: 20px; height: 20px; flex: none; }
+  .brand-text { min-width: 0; }
+  .brand-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+  .live-dot.warn { background: var(--warn); }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-sub:empty { display: none; }
+  .top-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 15px;
+  }
+  .banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .banner.err { background: var(--danger-soft); border-color: var(--danger-border); }
+  .banner.warn { background: var(--warn-soft); border-color: var(--warn-border); }
+  .banner .msg { flex: 1; min-width: 0; }
+  .banner button { min-height: 32px; padding: 0 11px; font-size: 12.5px; flex: none; }
+
+  .awake-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .awake-bar .left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .awake-bar .left svg { color: var(--accent); width: 15px; height: 15px; }
+  .awake-bar button { min-height: 28px; padding: 0 10px; font-size: 12px; flex: none; }
+
+  /* Stage strip */
+  .stage-card { padding: 12px 14px; }
+  .stage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
+  .steps { list-style: none; padding: 0; margin: 9px 0 0; display: flex; gap: 6px; }
+  .steps li { flex: 1; border-top: 3px solid var(--border); padding-top: 4px; font-size: 11px; color: var(--muted); }
+  .steps li.done { border-color: var(--accent); color: var(--fg); }
+  .steps li.now { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+  /* Now playing header inside main card */
+  .media-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .media-title {
+    font-size: 16.5px;
+    font-weight: 700;
+    letter-spacing: -0.25px;
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+    flex: 1;
+    min-width: 0;
+  }
+  .media-tag {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    padding-top: 2px;
+    flex: none;
+  }
+  .media-tag:empty { display: none; }
+
+  /* Main Timeline: Hero Ruler Dial + Compact Overview Bar */
+  .timeline-block { margin-top: 14px; }
+  .timeline-block.disabled { opacity: 0.42; pointer-events: none; }
+
+  .time-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .time-left {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    min-width: 0;
+  }
+  .pos-big {
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.4px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+  .pos-delta {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  .pos-delta.locked {
+    color: var(--muted);
+  }
+  .time-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .dur-btn {
+    background: none;
+    border: 0;
+    padding: 2px 2px;
+    min-height: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .dur-btn:active:not(:disabled) { background: none; opacity: 0.7; }
+
+  .zoom-seg {
+    display: inline-flex;
+    background: var(--recess);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .zoom-seg button {
+    min-height: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    background: transparent;
+    color: var(--muted);
+    border: 0;
+  }
+  .zoom-seg button.on {
+    background: var(--control-active);
+    color: var(--fg);
+  }
+
+  /* Native Hero Ruler Surface */
+  .ruler-surface {
+    position: relative;
+    height: 70px;
+    border-radius: 12px;
+    background: var(--recess);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: border-color .12s ease;
+  }
+  .ruler-surface.dragging { cursor: grabbing; border-color: var(--accent-border); }
+  .ruler-surface.snapped { border-color: var(--fg); }
+  .ruler-surface canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* Slim Full-Movie Overview Scrubber under the Hero Ruler */
+  .overview-hit {
+    position: relative;
+    height: 30px;
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .overview-track {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+    transition: height .12s ease;
+  }
+  .overview-hit.dragging .overview-track { height: 7px; }
+  .overview-viewport {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: rgba(94, 234, 212, 0.22);
+    border-inline: 1px solid var(--accent-border);
+    pointer-events: none;
+  }
+  :root[data-theme="light"] .overview-viewport { background: rgba(13, 122, 108, 0.16); }
+  .overview-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0%;
+    background: var(--accent);
+    border-radius: 999px;
+    pointer-events: none;
+  }
+  .overview-origin {
+    position: absolute;
+    top: 50%;
+    width: 2.5px;
+    height: 14px;
+    border-radius: 2px;
+    background: var(--fg);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .1s ease;
+  }
+  .overview-hit.dragging .overview-origin.show { opacity: 0.8; }
+  .overview-hit.snapped .overview-origin.show { opacity: 1; background: var(--accent); height: 18px; }
+  .overview-thumb {
+    position: absolute;
+    top: 50%;
+    left: 0%;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    transition: width .12s ease, height .12s ease, background .12s ease;
+  }
+  .overview-hit.dragging .overview-thumb { width: 18px; height: 18px; }
+  .overview-hit.snapped .overview-thumb { background: var(--fg); }
+
+  /* Transport */
+  .hero-transport {
+    display: grid;
+    grid-template-columns: 1fr 1.55fr 1fr;
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .hero-transport button { min-height: 58px; font-size: 15px; border-radius: 13px; }
+  .hero-transport #playPauseBtn { font-size: 16px; }
+  .skip-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.25fr;
+    gap: 8px;
+    margin-top: 9px;
+  }
+  .skip-grid button { min-height: 42px; font-size: 13.5px; }
+
+  /* Volume slider */
+  .vol-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .vol-card button { width: 40px; min-height: 40px; padding: 0; flex: none; }
+  .vol-bar-wrap { position: relative; flex: 1; min-width: 0; padding: 0 4px; }
+  .slider-hit {
+    position: relative;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .slider-track {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+    transition: height .12s ease;
+  }
+  .slider-hit.dragging .slider-track { height: 9px; }
+  .slider-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0%;
+    background: var(--accent);
+    border-radius: 999px;
+    pointer-events: none;
+  }
+  .slider-thumb {
+    position: absolute;
+    top: 50%;
+    left: 0%;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2.5px solid var(--surface);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    transition: width .12s ease, height .12s ease;
+  }
+  .slider-hit.dragging .slider-thumb { width: 24px; height: 24px; }
+  .slider-tip {
+    position: absolute;
+    bottom: 36px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: var(--fg);
+    color: var(--bg);
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .1s ease;
+    z-index: 4;
+  }
+  .slider-tip.show { opacity: 1; }
+  .vol-num {
+    width: 28px;
+    text-align: right;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+  .vol-num.muted { color: var(--muted); }
+
+  /* Utilities */
+  .util-row { display: flex; gap: 8px; align-items: center; }
+  .util-row input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    min-height: 42px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--recess);
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  .util-row button { flex: none; min-height: 42px; }
+  .ep-row, .action-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+
+  /* Disconnected / Reconnect card */
+  .reconnect-pos {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--recess);
+    border: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .reconnect-pos .val { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .reconnect-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+  .reconnect-actions .primary { min-height: 50px; font-size: 15px; }
+  .reconnect-sub { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+  /* Pair view */
+  .pair-card h2 { margin: 0 0 6px; font-size: 17px; }
+  .pair-card p { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+  .pair-form { display: flex; flex-direction: column; gap: 10px; }
+  .pair-form input {
+    width: 100%;
+    min-height: 48px;
+    padding: 0 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--recess);
+    font-size: 18px;
+    letter-spacing: 0.14em;
+    text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 13.5px;
+    cursor: pointer;
+  }
+  .toggle-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+  .idle-box { text-align: left; padding: 18px 16px; }
+  .idle-box h2 { margin: 0 0 4px; font-size: 16px; }
+  .idle-box p { margin: 0; font-size: 13px; color: var(--muted); }
+  #subs { padding: 10px 14px; min-width: 0; }
+  #subs summary { display: flex; align-items: center; gap: 8px; min-height: 42px; cursor: pointer; font-weight: 650; }
+  #subs summary::-webkit-details-marker { display: none; }
+  #subs summary::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); margin: 0 4px 4px; }
+  #subs[open] > summary::after, #subEditor[open] > summary::after { transform: rotate(225deg); margin: 4px 4px 0; }
+  #subs summary span { margin-left: auto; font-size: 13px; font-weight: 500; color: var(--accent); }
+  #subForm { min-width: 0; padding: 8px 0 4px; margin: 0; border: 0; }
+  #subMessage { color: var(--accent); font-size: 13px; overflow-wrap: anywhere; }
+  #subMessage.error { color: var(--warn); }
+  #subs small, #subs label { font-size: 12.5px; color: var(--muted); }
+  #subs input, #subs select, #subs textarea {
+    color: var(--fg); background: var(--recess); border: 1px solid var(--border);
+    font: inherit; font-size: 16px; width: 100%; min-width: 0; padding: 9px;
+    min-height: 44px; border-radius: 9px; color-scheme: dark;
+  }
+  :root[data-theme="light"] #subs :is(input, select, textarea) { color-scheme: light; }
+  #subs textarea { resize: vertical; line-height: 1.45; }
+  #subs label { min-width: 0; flex: 1; }
+  #subs label input { margin-top: 3px; font-variant-numeric: tabular-nums; }
+  #subs button { padding: 0 10px; white-space: nowrap; font-size: 14px; }
+  #subs .subRow { display: flex; align-items: flex-end; gap: 8px; }
+  #subDelay { text-align: center; }
+  #subEditor { border-block: 1px solid var(--border); padding-block: 2px; }
+  #subEditor[open] { padding-bottom: 12px; }
+  #subs .subNav button, #subApply { flex: 1; }
+  #subs :is(#subPrev, #subNext) { font-size: 24px; }
+  #subs #subNow { flex: 2; }
+
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 9 9"/><path d="M2 16a5 5 0 0 1 5 5"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
+      <div class="brand-text">
+        <div class="brand-title"><span id="headerTitle">LAN Cast</span><span id="liveDot" class="live-dot" hidden></span></div>
+        <div id="headerSub" class="brand-sub"></div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="themeBtn" class="icon-btn" aria-label="Toggle theme" title="Toggle theme">
+        <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+      </button>
+      <button type="button" id="unpairBtn" class="icon-btn" aria-label="Disconnect phone" title="Disconnect phone" hidden>
+        <svg class="ico" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="offlineBanner" class="banner warn" hidden>
+    <span class="msg" id="offlineMsg">Laptop unreachable</span>
+    <button type="button" id="retryConnBtn" class="outline">Retry</button>
+  </div>
+
+  <div id="noticeBanner" class="banner" hidden>
+    <span class="msg" id="noticeMsg"></span>
+    <button type="button" id="noticeCloseBtn" class="outline">Close</button>
+  </div>
+
+  <div id="awakeBar" class="awake-bar" hidden>
+    <div class="left">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
+      <span id="awakeText">Awake</span>
+    </div>
+    <button type="button" id="sleepNowBtn" class="outline" hidden>Sleep</button>
+  </div>
+
+  <!-- View 1: Pair -->
+  <section id="pairView" class="card pair-card" hidden>
+    <h2>Connect</h2>
+    <p>Enter the 6-digit PIN from the browser extension.</p>
+    <form id="pairForm" class="pair-form" autocomplete="off">
+      <input id="pairInput" type="text" inputmode="text" placeholder="123456" autocomplete="one-time-code" required>
+      <button type="submit" id="pairSubmitBtn" class="primary">Connect</button>
+    </form>
+  </section>
+
+  <!-- Live stage progress (shown during start / reconnect) -->
+  <section id="stageCard" class="card stage-card" hidden>
+    <div class="stage-head">
+      <span id="stageTitle">Connecting…</span>
+      <span id="stageElapsed" style="font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums"></span>
+    </div>
+    <ol id="stageSteps" class="steps">
+      <li>Source</li><li>Prepare</li><li>TV</li><li>Playing</li>
+    </ol>
+  </section>
+
+  <!-- View 2: Active Remote -->
+  <section id="activeView" class="stack" hidden>
+    <div class="card">
+      <div class="media-head">
+        <div id="activeTitle" class="media-title">Playing</div>
+        <span id="activeQuality" class="media-tag"></span>
+      </div>
+
+      <div id="timelineBlock" class="timeline-block disabled">
+        <div class="time-row">
+          <div class="time-left">
+            <span id="posLbl" class="pos-big">00:00</span>
+            <span id="posDelta" class="pos-delta" hidden></span>
+          </div>
+          <div class="time-right">
+            <button type="button" id="durBtn" class="dur-btn" title="Toggle remaining">--:--</button>
+            <div class="zoom-seg" role="group" aria-label="Scale">
+              <button type="button" data-zoom="120">2m</button>
+              <button type="button" data-zoom="600" class="on">10m</button>
+              <button type="button" data-zoom="1800">30m</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="rulerSurface" class="ruler-surface" role="slider" tabindex="0"
+             aria-label="Timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <canvas id="rulerCanvas"></canvas>
+        </div>
+
+        <div id="overviewHit" class="overview-hit" aria-label="Full timeline">
+          <div class="overview-track">
+            <div id="overviewViewport" class="overview-viewport" hidden></div>
+            <div id="overviewFill" class="overview-fill"></div>
+          </div>
+          <div id="overviewOrigin" class="overview-origin"></div>
+          <div id="overviewThumb" class="overview-thumb"></div>
+        </div>
+      </div>
+
+      <div class="hero-transport">
+        <button type="button" data-skip="-10" aria-label="Back 10 seconds">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>10s</span>
+        </button>
+        <button type="button" id="playPauseBtn" class="primary" aria-label="Pause">
+          <svg id="playPauseIco" class="ico" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+          <span id="playPauseLbl">Pause</span>
+        </button>
+        <button type="button" data-skip="10" aria-label="Forward 10 seconds">
+          <span>10s</span>
+          <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+      </div>
+
+      <div class="skip-grid">
+        <button type="button" data-skip="-30">-30s</button>
+        <button type="button" data-skip="30">+30s</button>
+        <button type="button" data-skip="90">Intro +90s</button>
+      </div>
+    </div>
+
+    <div id="volCard" class="card vol-card">
+      <button type="button" id="muteBtn" aria-label="Mute TV" aria-pressed="false">
+        <svg id="muteIco" class="ico" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      </button>
+      <button type="button" id="volDownBtn" aria-label="Volume down">
+        <svg class="ico" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+      <div class="vol-bar-wrap">
+        <div id="volHit" class="slider-hit" role="slider" tabindex="0"
+             aria-label="TV volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="20">
+          <div id="volTip" class="slider-tip" aria-hidden="true">
+            <span id="volTipVal">20</span>
+          </div>
+          <div class="slider-track">
+            <div id="volFill" class="slider-fill"></div>
+          </div>
+          <div id="volThumb" class="slider-thumb"></div>
+        </div>
+      </div>
+      <button type="button" id="volUpBtn" aria-label="Volume up">
+        <svg class="ico" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+      <span id="volVal" class="vol-num">--</span>
+    </div>
+
+    <div class="card stack" style="padding:12px">
+      <div class="util-row">
+        <input id="jumpInput" type="text" inputmode="numeric" placeholder="42:15" aria-label="Jump to time">
+        <button type="button" id="jumpBtn" style="min-width:68px">Jump</button>
+      </div>
+
+      <div id="epRow" class="ep-row" hidden>
+        <button type="button" id="prevEpBtn" class="outline">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+          <span>Previous</span>
+        </button>
+        <button type="button" id="nextEpBtn" class="outline">
+          <span>Next</span>
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+        </button>
+      </div>
+
+      <div class="action-row">
+        <button type="button" id="forceReconnectBtn" class="outline">
+          <svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span>Reconnect</span>
+        </button>
+        <button type="button" id="stopBtn" class="danger-outline">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+          <span id="stopLbl">Stop</span>
+        </button>
+      </div>
+    </div>
+
+    <label class="toggle-row">
+      <span>Auto-reconnect</span>
+      <input type="checkbox" id="autoRecoverToggle">
+    </label>
+  </section>
+
+  <!-- View 3: Disconnected / Reconnectable -->
+  <section id="reconnectView" class="stack" hidden>
+    <div class="card">
+      <div id="rcStatus" style="font-size:13px;font-weight:600;color:var(--warn);margin-bottom:4px">Disconnected</div>
+      <div id="rcTitle" class="media-title">Last video</div>
+      <div style="margin-top:4px;font-size:12.5px;color:var(--muted);display:flex;justify-content:space-between;gap:8px">
+        <span id="rcDevice">TV</span>
+        <span id="rcWhen"></span>
+      </div>
+
+      <div id="rcPosRow" class="reconnect-pos" hidden>
+        <span style="color:var(--muted)">Position</span>
+        <span id="rcPosVal" class="val">00:00</span>
+      </div>
+
+      <div class="reconnect-actions">
+        <button type="button" id="reconnectBtn" class="primary">
+          <svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span id="reconnectLbl">Reconnect &amp; resume</span>
+        </button>
+        <div class="reconnect-sub">
+          <button type="button" id="restartBtn" class="outline">Start 0:00</button>
+          <button type="button" id="rcNextEpBtn" class="outline" hidden>Next episode</button>
+        </div>
+      </div>
+    </div>
+
+    <label class="toggle-row">
+      <span>Auto-reconnect</span>
+      <input type="checkbox" id="autoRecoverToggleIdle">
+    </label>
+  </section>
+
+  <!-- View 4: Idle -->
+  <section id="idleView" class="card idle-box" hidden>
+    <h2>Nothing playing</h2>
+    <p>Start a video from the laptop extension.</p>
+  </section>
+  <details id="subs" class="card" hidden>
+    <summary>
+      <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 12h4m3 0h5M6 16h7m3 0h2"/></svg>
+      Subtitles <span id="subSummary"></span>
+    </summary>
+    <div id="subMessage" role="status"></div>
+    <fieldset id="subForm" class="stack" hidden>
+      <div class="subRow">
+        <select id="subTrack" aria-label="Subtitle track"></select>
+        <button id="subImport">Add file</button>
+        <button id="subNew" class="outline">New</button>
+        <input id="subFile" type="file" accept=".vtt,.srt,.ass,.ssa,text/vtt,application/x-subrip" hidden>
+      </div>
+      <small id="subHint">Add a UTF-8 SRT, VTT, ASS or SSA file up to 2 MiB.</small>
+      <div class="stack" id="subOptions" hidden>
+        <div class="subRow">
+          <select id="subMode" aria-label="Subtitle display">
+            <option value="native">TV native</option>
+            <option value="burn">Burn into video</option>
+          </select>
+          <select id="subSize" aria-label="Text size">
+            <option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option>
+          </select>
+        </div>
+        <small id="subModeHelp"></small>
+        <div class="subRow">
+          <button id="subEarlier">−0.5 s</button>
+          <label>Delay (s)<input id="subDelay" type="number" step="0.001" min="-3600" max="3600" required></label>
+          <button id="subLater">+0.5 s</button>
+        </div>
+        <small>Negative shows earlier. Positive shows later.</small>
+        <details id="subEditor">
+          <summary>Edit lines <span id="subCount"></span></summary>
+          <div class="stack">
+            <div class="subRow">
+              <input id="subSearch" type="search" dir="auto" placeholder="Find text" aria-label="Find subtitle text">
+              <button id="subFind">Find next</button>
+            </div>
+            <div class="subRow subNav">
+              <button id="subPrev" aria-label="Previous subtitle">‹</button>
+              <button id="subNow" class="outline">At TV time</button>
+              <button id="subNext" aria-label="Next subtitle">›</button>
+            </div>
+            <textarea id="subText" aria-label="Subtitle text" maxlength="4096" rows="3" dir="auto" required></textarea>
+            <div class="subRow">
+              <label>Start (seconds)<input id="subStart" type="number" min="0" step="0.001" required></label>
+              <label>End (seconds)<input id="subEnd" type="number" min="0" step="0.001" required></label>
+            </div>
+            <div class="subRow subNav">
+              <button id="subAdd" class="outline">Add line</button>
+              <button id="subDelete" class="outline">Delete</button>
+              <button id="subExport" class="outline">Save SRT</button>
+            </div>
+          </div>
+        </details>
+        <button id="subRemove" class="outline">Remove track</button>
+      </div>
+      <small id="subApplyHint">Applying changes restarts playback near the current time on seekable videos.</small>
+      <div class="subRow">
+        <button id="subReset" class="outline">Reload</button>
+        <button id="subApply" class="primary">Apply to TV</button>
+      </div>
+    </fieldset>
+  </details>
+
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const TOKEN_KEY = "slc_remote_token";
+  const THEME_KEY = "slc_remote_theme";
+
+  let token = "";
+  let pollTimer = null;
+  let polling = false;
+  let lastState = null;
+
+  // Timeline state
+  let tvPos = 0;
+  let tvDur = 0;
+  let showRemaining = false;
+  let jumpTimer = null;
+  let jumpTarget = null;
+  let jumpUntil = 0;
+  let skipOrigin = null;
+  let skipDeltaTimer = null;
+
+  // Optimistic play/pause & volume locks
+  let stateHoldUntil = 0;
+  let holdPaused = false;
+  let tvVol = 20;
+  let tvMuted = false;
+  let volHoldUntil = 0;
+  let volLastSentAt = 0;
+  let volPendingTimer = null;
+  let volInFlight = false;
+  let volQueuedVal = null;
+
+  // Stop & notice state
+  let stopArmedUntil = 0;
+  let stopArmTimer = null;
+  let noticeTimer = null;
+  let reconnectingBusy = false;
+
+  // Main Hero Ruler drag state
+  const ruler = {
+    active: false,
+    pointerId: -1,
+    rect: null,
+    windowSec: 600,
+    userPickedZoom: false,
+    originPos: 0,
+    rawPos: 0,
+    curPos: 0,
+    lastX: 0,
+    snapped: true,
+  };
+
+  // Secondary Full-Movie Overview drag state
+  const over = {
+    active: false,
+    pointerId: -1,
+    rect: null,
+    originPos: 0,
+    rawPos: 0,
+    curPos: 0,
+    snapped: true,
+  };
+
+  // Volume drag state
+  const volDrag = {
+    active: false,
+    pointerId: -1,
+    rect: null,
+  };
+
+  const isScrubbing = () => ruler.active || over.active;
+
+  const ICONS = {
+    play: '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>',
+    pause: '<rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none"/>',
+    volOn: '<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+    volOff: '<path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>',
+  };
+
+  function haptic(ms = 8) {
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch {}
+  }
+
+  function fmtClock(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const p = (n) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+  }
+
+  function fmtDelta(diff) {
+    const abs = Math.abs(Math.round(diff));
+    if (abs < 1) return "";
+    return (diff >= 0 ? "+" : "-") + fmtClock(abs);
+  }
+
+  function fmtAgo(ts) {
+    if (!ts) return "";
+    const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+    if (diff < 60) return "just now";
+    const mins = Math.floor(diff / 60);
+    if (mins < 60) return `${mins}m ago`;
+    return `${Math.floor(mins / 60)}h ${mins % 60}m ago`;
+  }
+
+  function parseTimestamp(raw) {
+    const s = (raw || "").trim();
+    if (!s) return -1;
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    const parts = s.split(":").map((x) => x.trim());
+    if (parts.length === 2 && parts.every((x) => /^\d+$/.test(x))) {
+      return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+    }
+    if (parts.length === 3 && parts.every((x) => /^\d+$/.test(x))) {
+      return parseInt(parts[0], 10) * 3600 + parseInt(parts[1], 10) * 60 + parseInt(parts[2], 10);
+    }
+    return -1;
+  }
+
+  function notify(msg, kind = "") {
+    const el = $("noticeBanner");
+    $("noticeMsg").textContent = msg;
+    el.className = "banner" + (kind ? " " + kind : "");
+    el.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { el.hidden = true; }, kind === "err" ? 9000 : 3500);
+  }
+
+  function applyTheme(mode) {
+    if (mode === "light") document.documentElement.setAttribute("data-theme", "light");
+    else document.documentElement.removeAttribute("data-theme");
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = mode === "light" ? "#f3f6fa" : "#0e131a";
+    if (tvDur > 0) requestAnimationFrame(() => renderTimelineVisual(activePos(), tvDur));
+  }
+
+  function initTheme() {
+    const saved = localStorage.getItem(THEME_KEY) || "dark";
+    applyTheme(saved);
+    $("themeBtn").addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      localStorage.setItem(THEME_KEY, next);
+      applyTheme(next);
+    });
+  }
+
+  function extractHashToken() {
+    const h = (location.hash || "").replace(/^#/, "");
+    if (!h) return "";
+    const params = new URLSearchParams(h);
+    const t = (params.get("pair") || "").trim();
+    if (t) {
+      try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+    }
+    return t;
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (token) headers["X-LanCast-Remote"] = token;
+    const init = { method: opts.method || "GET", cache: "no-store", headers };
+    if (opts.body != null) {
+      init.body = opts.body;
+      headers["Content-Type"] ||= "application/x-www-form-urlencoded";
+    }
+    const ac = new AbortController();
+    const tmo = setTimeout(() => ac.abort(), opts.timeoutMs || 7000);
+    init.signal = ac.signal;
+    let r;
+    try { r = await fetch(path, init); }
+    finally { clearTimeout(tmo); }
+    const data = await r.json().catch(() => ({ ok: false, error: "Invalid server response" }));
+    if (r.status === 401) {
+      const e = new Error(data.error || "Unauthorized");
+      e.unauthorized = true;
+      throw e;
+    }
+    return { status: r.status, data };
+  }
+
+  function showView(name) {
+    $("pairView").hidden = name !== "pair";
+    $("activeView").hidden = name !== "active";
+    $("reconnectView").hidden = name !== "reconnect";
+    $("idleView").hidden = name !== "idle";
+    $("unpairBtn").hidden = name === "pair";
+    if (name === "pair") {
+      draft = null;
+      dirty = false;
+      $("subs").open = false;
+      $("subs").hidden = $("subForm").hidden = true;
+      $("subText").value = "";
+      $("subTrack").replaceChildren();
+      $("stageCard").hidden = true;
+      $("awakeBar").hidden = true;
+      $("liveDot").hidden = true;
+      $("headerTitle").textContent = "LAN Cast";
+      $("headerSub").textContent = "";
+    }
+  }
+
+  function activePos() {
+    if (ruler.active) return ruler.curPos;
+    if (over.active) return over.curPos;
+    return jumpTarget !== null ? jumpTarget : tvPos;
+  }
+
+  // ---- High-DPI Native Ruler Canvas ----
+  const rulerCanvas = $("rulerCanvas");
+  const rulerCtx = rulerCanvas.getContext("2d");
+
+  function cssVar(name, fallback) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  }
+
+  function drawRuler(centerPos, dur, originPos, dragging, snapped) {
+    const surface = $("rulerSurface");
+    const w = surface.clientWidth;
+    const h = surface.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (rulerCanvas.width !== pw || rulerCanvas.height !== ph) {
+      rulerCanvas.width = pw;
+      rulerCanvas.height = ph;
+    }
+    const ctx = rulerCtx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!dur || dur <= 0) return;
+
+    const accent = cssVar("--accent", "#5eead4");
+    const fg = cssVar("--fg", "#eef3fa");
+    const muted = cssVar("--muted", "#8b9db4");
+    const tickCol = cssVar("--tick", "#324256");
+    const tickMed = cssVar("--tick-med", "#4c6078");
+    const bgCol = cssVar("--bg", "#0e131a");
+
+    const win = ruler.windowSec;
+    const pxPerSec = w / win;
+    const cx = w / 2;
+    const xOf = (t) => cx + (t - centerPos) * pxPerSec;
+
+    // Subtle shading past video bounds (< 0 and > dur)
+    const x0 = xOf(0);
+    const xEnd = xOf(dur);
+    ctx.fillStyle = bgCol;
+    ctx.globalAlpha = 0.6;
+    if (x0 > 0) ctx.fillRect(0, 0, Math.min(w, x0), h);
+    if (xEnd < w) ctx.fillRect(Math.max(0, xEnd), 0, w - Math.max(0, xEnd), h);
+    ctx.globalAlpha = 1;
+
+    // Clean baseline along bottom of ticks
+    const baseY = h - 10;
+
+    // Subtle elapsed fill from 0 up to center playhead along bottom 2px rail
+    const railStart = Math.max(0, x0);
+    const railEnd = Math.min(cx, xEnd);
+    if (railEnd > railStart) {
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(railStart, baseY, railEnd - railStart, 2);
+      ctx.globalAlpha = 1;
+    }
+
+    // Tick intervals per zoom
+    let minor = 15, med = 60, major = 120;
+    if (win <= 150) { minor = 5; med = 15; major = 30; }
+    else if (win >= 1500) { minor = 60; med = 300; major = 600; }
+
+    const tMin = Math.max(0, Math.floor((centerPos - win / 2) / minor) * minor);
+    const tMax = Math.min(dur, Math.ceil((centerPos + win / 2) / minor) * minor);
+
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    for (let t = tMin; t <= tMax; t += minor) {
+      const x = Math.round(xOf(t)) + 0.5;
+      if (x < -24 || x > w + 24) continue;
+      const isMajor = t % major === 0;
+      const isMed = !isMajor && t % med === 0;
+      const th = isMajor ? 24 : (isMed ? 15 : 8);
+      ctx.strokeStyle = isMajor ? muted : (isMed ? tickMed : tickCol);
+      ctx.lineWidth = isMajor ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, baseY - th);
+      ctx.lineTo(x, baseY);
+      ctx.stroke();
+
+      if (isMajor) {
+        ctx.fillStyle = muted;
+        ctx.fillText(fmtClock(t), x, 11);
+      }
+    }
+
+    // Start / Origin magnetic lock marker while scrubbing
+    if (dragging) {
+      const ox = xOf(originPos);
+      if (ox >= -4 && ox <= w + 4) {
+        ctx.strokeStyle = snapped ? accent : fg;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(ox, 28);
+        ctx.lineTo(ox, h - 2);
+        ctx.stroke();
+
+        ctx.fillStyle = snapped ? accent : fg;
+        ctx.beginPath();
+        ctx.arc(ox, baseY + 1, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Fixed center playhead hairline + cap
+    const needleCol = (dragging && snapped) ? fg : accent;
+    ctx.strokeStyle = needleCol;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, 0);
+    ctx.lineTo(cx, h);
+    ctx.stroke();
+
+    ctx.fillStyle = needleCol;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5.5, 0);
+    ctx.lineTo(cx + 5.5, 0);
+    ctx.lineTo(cx, 6.5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function renderTimelineVisual(pos, dur) {
+    $("posLbl").textContent = fmtClock(pos);
+    $("durBtn").textContent = dur > 0
+      ? (showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur))
+      : "--:--";
+
+    // Inline delta / Start lock readout right next to the timestamp
+    const deltaEl = $("posDelta");
+    if (isScrubbing()) {
+      const orig = ruler.active ? ruler.originPos : over.originPos;
+      const sn = ruler.active ? ruler.snapped : over.snapped;
+      deltaEl.hidden = false;
+      deltaEl.classList.toggle("locked", sn);
+      deltaEl.textContent = sn ? "Start" : fmtDelta(pos - orig);
+    } else if (skipOrigin !== null && jumpTarget !== null) {
+      const d = fmtDelta(jumpTarget - skipOrigin);
+      deltaEl.hidden = !d;
+      deltaEl.classList.remove("locked");
+      deltaEl.textContent = d;
+    } else {
+      deltaEl.hidden = true;
+    }
+
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+    $("overviewFill").style.width = `${pct}%`;
+    $("overviewThumb").style.left = `${pct}%`;
+
+    const vp = $("overviewViewport");
+    if (dur > 0 && ruler.windowSec < dur) {
+      const half = ruler.windowSec / 2;
+      const lo = Math.max(0, pos - half);
+      const hi = Math.min(dur, pos + half);
+      vp.hidden = false;
+      vp.style.left = `${(lo / dur) * 100}%`;
+      vp.style.width = `${Math.max(1.5, ((hi - lo) / dur) * 100)}%`;
+    } else {
+      vp.hidden = true;
+    }
+
+    const surf = $("rulerSurface");
+    surf.setAttribute("aria-valuemax", String(Math.floor(dur || 100)));
+    surf.setAttribute("aria-valuenow", String(Math.floor(pos || 0)));
+
+    const orig = ruler.active ? ruler.originPos : (over.active ? over.originPos : pos);
+    const sn = ruler.active ? ruler.snapped : over.snapped;
+    drawRuler(pos, dur, orig, isScrubbing(), sn);
+  }
+
+  function setZoom(sec, manual = false) {
+    ruler.windowSec = sec;
+    if (manual) ruler.userPickedZoom = true;
+    document.querySelectorAll("[data-zoom]").forEach((b) => {
+      b.classList.toggle("on", Number(b.dataset.zoom) === sec);
+    });
+    renderTimelineVisual(activePos(), tvDur);
+  }
+
+  document.querySelectorAll("[data-zoom]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic(6);
+      setZoom(Number(btn.dataset.zoom) || 600, true);
+    });
+  });
+
+  async function commitSeek(targetSec) {
+    if (tvDur <= 0) return;
+    const target = Math.round(Math.max(0, Math.min(tvDur - 2, targetSec)));
+    jumpTarget = target;
+    jumpUntil = Date.now() + 5500;
+    renderTimelineVisual(target, tvDur);
+    $("headerSub").textContent = "Seeking…";
+    try {
+      const res = await sendControl({ action: "seek", t: String(target) });
+      if (res.buffered) {
+        jumpUntil = Date.now() + 14000;
+        $("headerSub").textContent = "Buffering…";
+      }
+    } catch (e) {
+      jumpTarget = null;
+      notify(e.message || "Seek failed", "err");
+    }
+  }
+
+  // ---- Main Hero Ruler Interaction (visual-only while held + magnetic lock to start) ----
+  const rulerSurface = $("rulerSurface");
+  const RULER_SNAP_PX = 18;
+
+  rulerSurface.addEventListener("pointerdown", (e) => {
+    if (tvDur <= 0 || $("timelineBlock").classList.contains("disabled")) return;
+    e.preventDefault();
+    clearTimeout(jumpTimer);
+    clearTimeout(skipDeltaTimer);
+    skipOrigin = null;
+    rulerSurface.setPointerCapture(e.pointerId);
+    const rect = rulerSurface.getBoundingClientRect();
+    const startBase = jumpTarget !== null ? jumpTarget : tvPos;
+
+    ruler.active = true;
+    ruler.pointerId = e.pointerId;
+    ruler.rect = rect;
+    ruler.originPos = startBase;
+    ruler.rawPos = startBase;
+    ruler.curPos = startBase;
+    ruler.lastX = e.clientX;
+    ruler.snapped = true;
+
+    rulerSurface.classList.add("dragging", "snapped");
+    $("overviewHit").classList.add("dragging", "snapped");
+    $("overviewOrigin").style.left = `${(startBase / tvDur) * 100}%`;
+    $("overviewOrigin").classList.add("show");
+    renderTimelineVisual(ruler.curPos, tvDur);
+    haptic(6);
+  });
+
+  rulerSurface.addEventListener("pointermove", (e) => {
+    if (!ruler.active || e.pointerId !== ruler.pointerId) return;
+    e.preventDefault();
+    const width = Math.max(1, ruler.rect.width);
+    const pxPerSec = width / ruler.windowSec;
+    const dx = e.clientX - ruler.lastX;
+    ruler.lastX = e.clientX;
+
+    // 1:1 glued drag: slide left to move forward, slide right to rewind
+    ruler.rawPos = Math.max(0, Math.min(tvDur - 2, ruler.rawPos - dx / pxPerSec));
+
+    const pxFromOrigin = Math.abs((ruler.rawPos - ruler.originPos) * pxPerSec);
+    const nowSnapped = pxFromOrigin <= RULER_SNAP_PX;
+    if (nowSnapped && !ruler.snapped) haptic(14);
+    ruler.snapped = nowSnapped;
+    ruler.curPos = nowSnapped ? ruler.originPos : ruler.rawPos;
+
+    rulerSurface.classList.toggle("snapped", ruler.snapped);
+    $("overviewHit").classList.toggle("snapped", ruler.snapped);
+    renderTimelineVisual(ruler.curPos, tvDur);
+  });
+
+  function finishRuler(commit) {
+    if (!ruler.active) return;
+    const target = ruler.curPos;
+    const atStart = ruler.snapped || Math.abs(target - ruler.originPos) < 0.75;
+    ruler.active = false;
+    ruler.pointerId = -1;
+    rulerSurface.classList.remove("dragging", "snapped");
+    $("overviewHit").classList.remove("dragging", "snapped");
+    $("overviewOrigin").classList.remove("show");
+    if (commit && !atStart) {
+      haptic(8);
+      commitSeek(target);
+    } else {
+      renderTimelineVisual(jumpTarget !== null ? jumpTarget : tvPos, tvDur);
+    }
+  }
+  rulerSurface.addEventListener("pointerup", (e) => {
+    if (ruler.active && e.pointerId === ruler.pointerId) finishRuler(true);
+  });
+  rulerSurface.addEventListener("pointercancel", () => finishRuler(false));
+  rulerSurface.addEventListener("keydown", (e) => {
+    if (tvDur <= 0) return;
+    if (e.key === "ArrowRight") { e.preventDefault(); queueJump(10); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); queueJump(-10); }
+  });
+
+  // ---- Secondary Overview Bar Interaction (visual-only while held + magnetic lock to start) ----
+  const overviewHit = $("overviewHit");
+  const OVER_SNAP_PX = 16;
+
+  overviewHit.addEventListener("pointerdown", (e) => {
+    if (tvDur <= 0 || $("timelineBlock").classList.contains("disabled")) return;
+    e.preventDefault();
+    clearTimeout(jumpTimer);
+    clearTimeout(skipDeltaTimer);
+    skipOrigin = null;
+    overviewHit.setPointerCapture(e.pointerId);
+    const rect = overviewHit.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const startBase = jumpTarget !== null ? jumpTarget : tvPos;
+    const origX = rect.left + (startBase / tvDur) * width;
+    const nearThumb = Math.abs(e.clientX - origX) <= 30;
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / width));
+    const initPos = nearThumb ? startBase : frac * tvDur;
+
+    over.active = true;
+    over.pointerId = e.pointerId;
+    over.rect = rect;
+    over.originPos = startBase;
+    over.rawPos = initPos;
+    over.curPos = initPos;
+    over.snapped = nearThumb;
+
+    overviewHit.classList.add("dragging");
+    overviewHit.classList.toggle("snapped", over.snapped);
+    rulerSurface.classList.add("dragging");
+    rulerSurface.classList.toggle("snapped", over.snapped);
+    $("overviewOrigin").style.left = `${(startBase / tvDur) * 100}%`;
+    $("overviewOrigin").classList.add("show");
+    renderTimelineVisual(over.curPos, tvDur);
+    haptic(6);
+  });
+
+  overviewHit.addEventListener("pointermove", (e) => {
+    if (!over.active || e.pointerId !== over.pointerId) return;
+    e.preventDefault();
+    const width = Math.max(1, over.rect.width);
+    const frac = Math.max(0, Math.min(1, (e.clientX - over.rect.left) / width));
+    over.rawPos = frac * tvDur;
+    const pxFromOrigin = Math.abs(((over.rawPos - over.originPos) / tvDur) * width);
+    const nowSnapped = pxFromOrigin <= OVER_SNAP_PX;
+    if (nowSnapped && !over.snapped) haptic(14);
+    over.snapped = nowSnapped;
+    over.curPos = nowSnapped ? over.originPos : over.rawPos;
+
+    overviewHit.classList.toggle("snapped", over.snapped);
+    rulerSurface.classList.toggle("snapped", over.snapped);
+    renderTimelineVisual(over.curPos, tvDur);
+  });
+
+  function finishOverview(commit) {
+    if (!over.active) return;
+    const target = over.curPos;
+    const atStart = over.snapped || Math.abs(target - over.originPos) < 1;
+    over.active = false;
+    over.pointerId = -1;
+    overviewHit.classList.remove("dragging", "snapped");
+    rulerSurface.classList.remove("dragging", "snapped");
+    $("overviewOrigin").classList.remove("show");
+    if (commit && !atStart) {
+      haptic(8);
+      commitSeek(target);
+    } else {
+      renderTimelineVisual(jumpTarget !== null ? jumpTarget : tvPos, tvDur);
+    }
+  }
+  overviewHit.addEventListener("pointerup", (e) => {
+    if (over.active && e.pointerId === over.pointerId) finishOverview(true);
+  });
+  overviewHit.addEventListener("pointercancel", () => finishOverview(false));
+
+  window.addEventListener("resize", () => {
+    if (tvDur > 0) renderTimelineVisual(activePos(), tvDur);
+  });
+  $("durBtn").addEventListener("click", () => {
+    showRemaining = !showRemaining;
+    renderTimelineVisual(activePos(), tvDur);
+  });
+
+  // ---- Interactive Volume Slider (instant streaming updates) ----
+  function positionTip(tipEl, pct, containerWidth) {
+    const w = tipEl.offsetWidth || 36;
+    const px = (pct / 100) * containerWidth;
+    const clamped = Math.max(w / 2, Math.min(containerWidth - w / 2, px));
+    tipEl.style.left = `${clamped}px`;
+  }
+
+  function setVolVisual(lvl, muted = tvMuted) {
+    lvl = Math.max(0, Math.min(100, Math.round(lvl)));
+    tvVol = lvl;
+    tvMuted = !!muted;
+    $("volFill").style.width = `${lvl}%`;
+    $("volThumb").style.left = `${lvl}%`;
+    $("volVal").textContent = String(lvl);
+    $("volVal").classList.toggle("muted", tvMuted);
+    $("muteBtn").setAttribute("aria-pressed", String(tvMuted));
+    $("muteIco").innerHTML = tvMuted ? ICONS.volOff : ICONS.volOn;
+    $("volHit").setAttribute("aria-valuenow", String(lvl));
+    if (volDrag.active) {
+      $("volTipVal").textContent = String(lvl);
+      const w = (volDrag.rect && volDrag.rect.width) || $("volHit").clientWidth || 160;
+      positionTip($("volTip"), lvl, w);
+    }
+  }
+
+  async function flushVolumeSend() {
+    if (volInFlight || volQueuedVal === null) return;
+    const lvl = volQueuedVal;
+    volQueuedVal = null;
+    volInFlight = true;
+    volLastSentAt = Date.now();
+    try { await sendControl({ action: "volume", level: String(lvl) }); }
+    catch {}
+    finally {
+      volInFlight = false;
+      if (volQueuedVal !== null) flushVolumeSend();
+    }
+  }
+
+  function applyVolumeLive(lvl, immediate = false) {
+    lvl = Math.max(0, Math.min(100, Math.round(lvl)));
+    volHoldUntil = Date.now() + 2800;
+    setVolVisual(lvl, false);
+    volQueuedVal = lvl;
+    clearTimeout(volPendingTimer);
+    const elapsed = Date.now() - volLastSentAt;
+    if (immediate || elapsed >= 85) flushVolumeSend();
+    else volPendingTimer = setTimeout(flushVolumeSend, 85 - elapsed);
+  }
+
+  const volHit = $("volHit");
+  const volFromEvent = (e, rect) => Math.round(Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * 100);
+  volHit.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    volHit.setPointerCapture(e.pointerId);
+    volDrag.active = true;
+    volDrag.pointerId = e.pointerId;
+    volDrag.rect = volHit.getBoundingClientRect();
+    volHit.classList.add("dragging");
+    $("volTip").classList.add("show");
+    haptic(6);
+    applyVolumeLive(volFromEvent(e, volDrag.rect), true);
+  });
+  volHit.addEventListener("pointermove", (e) => {
+    if (!volDrag.active || e.pointerId !== volDrag.pointerId) return;
+    e.preventDefault();
+    const next = volFromEvent(e, volDrag.rect);
+    if (next !== tvVol) applyVolumeLive(next, false);
+  });
+  function finishVolDrag() {
+    if (!volDrag.active) return;
+    volDrag.active = false;
+    volDrag.pointerId = -1;
+    volHit.classList.remove("dragging");
+    $("volTip").classList.remove("show");
+    applyVolumeLive(tvVol, true);
+  }
+  volHit.addEventListener("pointerup", (e) => { if (volDrag.active && e.pointerId === volDrag.pointerId) finishVolDrag(); });
+  volHit.addEventListener("pointercancel", finishVolDrag);
+  volHit.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowUp") { e.preventDefault(); applyVolumeLive(tvVol + 2, true); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowDown") { e.preventDefault(); applyVolumeLive(tvVol - 2, true); }
+  });
+
+  function bindRepeatBtn(btn, step) {
+    let holdTmo = null, repInt = null, active = false;
+    const stop = () => { active = false; clearTimeout(holdTmo); clearInterval(repInt); };
+    btn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      active = true;
+      haptic(6);
+      applyVolumeLive(tvVol + step, true);
+      holdTmo = setTimeout(() => {
+        if (!active) return;
+        repInt = setInterval(() => applyVolumeLive(tvVol + step, false), 130);
+      }, 360);
+    });
+    btn.addEventListener("pointerup", stop);
+    btn.addEventListener("pointercancel", stop);
+    btn.addEventListener("pointerleave", stop);
+  }
+  bindRepeatBtn($("volDownBtn"), -2);
+  bindRepeatBtn($("volUpBtn"), 2);
+
+  // ---- State rendering ----
+  function renderAwake(awake, casting) {
+    const bar = $("awakeBar");
+    if (!awake || !awake.active) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const rem = Number(awake.standby_remaining) || 0;
+    if (!casting && rem > 0) {
+      const mins = Math.max(1, Math.ceil(rem / 60));
+      $("awakeText").textContent = `Awake · ${mins}m`;
+      $("sleepNowBtn").hidden = false;
+    } else if (awake.lid_protected) {
+      $("awakeText").textContent = "Lid-close awake";
+      $("sleepNowBtn").hidden = true;
+    } else {
+      $("awakeText").textContent = "Laptop awake";
+      $("sleepNowBtn").hidden = true;
+    }
+  }
+
+  function renderStage(s) {
+    const card = $("stageCard");
+    if (!s.casting) { card.hidden = true; return; }
+    const evs = Array.isArray(s.events) ? s.events : [];
+    const st = String((s.tv && s.tv.state) || "").toUpperCase();
+    const playing = st === "PLAYING" || st === "PAUSED_PLAYBACK";
+    const lastEv = evs.length ? evs[evs.length - 1] : null;
+    if (playing && (!lastEv || lastEv.event !== "reconnecting")) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    let step = 1, title = "Preparing…";
+    if (lastEv) {
+      const n = lastEv.event;
+      if (n === "reconnecting") { step = 2; title = "Reconnecting…"; }
+      else if (n === "tv-connect" || n === "cast-start" || n === "TRANSITIONING") { step = 2; title = "Connecting to TV…"; }
+    }
+    $("stageTitle").textContent = title;
+    const elapsed = s.started ? Math.max(0, Math.floor(Date.now() / 1000 - s.started)) : 0;
+    $("stageElapsed").textContent = elapsed > 0 ? `${elapsed}s` : "";
+    $("stageSteps").querySelectorAll("li").forEach((li, i) => {
+      li.className = i < step ? "done" : i === step ? "now" : "";
+    });
+  }
+
+  function renderPlayPause(paused) {
+    $("playPauseIco").innerHTML = paused ? ICONS.play : ICONS.pause;
+    $("playPauseLbl").textContent = paused ? "Play" : "Pause";
+    $("playPauseBtn").setAttribute("aria-label", paused ? "Play" : "Pause");
+  }
+
+  // Load cue text only on demand. State polling must never replace a draft.
+  let draft = null, line = 0, dirty = false, subBusy = false;
+  const track = () => draft?.tracks[draft.selected];
+  const subTime = () => Math.round(1000 * (lastState?.casting ? tvPos : lastState?.last_cast?.pos || 0));
+
+  function subMessage(msg = "", error = false) {
+    $("subMessage").textContent = msg;
+    $("subMessage").classList.toggle("error", error);
+  }
+  function markDirty() {
+    dirty = true;
+    subMessage("Unsaved changes");
+  }
+  function syncSubtitleState(s) {
+    const lc = s.last_cast;
+    const panel = $("subs");
+    if (s.casting && panel.parentElement !== $("activeView")) $("volCard").before(panel);
+    if (!s.casting && panel.parentElement === $("activeView")) $("idleView").after(panel);
+    panel.hidden = false;
+    const requested = s.casting && s.events?.some(e => e.event === "caption-request");
+    const enabled = lc?.subtitle_mode === "burn" ? "Burn-in" : requested ? "TV requested file" : "TV native";
+    $("subSummary").textContent = lc?.has_captions ? enabled : (lc?.subtitle_count ? "Off · " + lc.subtitle_count + " available" : "Off");
+    $("subApply").textContent = s.casting ? "Apply to TV" : "Save for resume";
+    $("subApply").hidden = !lc?.available;
+    $("subNow").disabled = !lc?.available;
+    $("subApplyHint").textContent = s.casting
+      ? "Applying changes restarts playback near the current time on seekable videos."
+      : lc?.available ? "Save for the next reconnect. The TV will stay off."
+      : "Open Edit lines and choose Save SRT to keep a copy. Edits here last until you leave this page.";
+    if (subBusy || !draft) return;
+    if (lc?.subtitle_revision && draft.revision !== lc.subtitle_revision) {
+      if (dirty) {
+        $("subApply").disabled = true;
+        subMessage("Tracks changed. Save your SRT before reloading.", true);
+      } else {
+        draft = null;
+        $("subForm").hidden = true;
+        if ($("subs").open) loadSubtitles();
+      }
+    }
+  }
+  async function subRequest(payload) {
+    if (subBusy) return;
+    subBusy = $("subForm").disabled = true;
+    const owner = token;
+    subMessage(payload?.action === "apply" ? "Reconnecting to TV…" : "Loading subtitles…");
+    try {
+      const {data} = await api("/remote/subtitles", payload ? {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), timeoutMs:45000
+      } : {});
+      if (!token || token !== owner) return;
+      if (!data.ok) throw new Error(data.error || "Could not load subtitles.");
+      subMessage();
+      return data;
+    } catch (e) {
+      subMessage(e.message || "Could not reach the helper.", true);
+    } finally {
+      subBusy = $("subForm").disabled = false;
+    }
+  }
+  function showMode() {
+    const burn = draft.mode === "burn";
+    $("subSize").hidden = !burn;
+    $("subModeHelp").textContent = burn
+      ? "FFmpeg draws text on HLS or DASH movies. This uses more processing power."
+      : (lastState?.kind === "cast" ? "Sends WebVTT to Google Cast." : "If the TV ignores the subtitle file, try burn-in.");
+  }
+  function showLine(index) {
+    const cues = track().cues;
+    line = Math.max(0, Math.min(index, cues.length - 1));
+    const [start, end, text] = cues[line];
+    $("subCount").textContent = (line + 1) + " / " + cues.length;
+    $("subStart").value = start / 1000;
+    $("subEnd").value = end / 1000;
+    $("subText").value = text;
+    $("subPrev").disabled = !line;
+    $("subNext").disabled = line === cues.length - 1;
+    $("subDelete").disabled = cues.length === 1;
+  }
+  function atTime() {
+    const cues = track().cues;
+    const time = subTime() - track().delay;
+    const index = cues.findIndex(c => c[1] > time);
+    showLine(index < 0 ? cues.length - 1 : index);
+  }
+  function showTracks() {
+    const menu = $("subTrack");
+    menu.replaceChildren(new Option("Off", "-1"));
+    draft.tracks.forEach((t,i) => menu.add(new Option(t.label, String(i))));
+    menu.value = String(draft.selected);
+    $("subHint").hidden = !!track();
+    $("subOptions").hidden = !track();
+    $("subMode").hidden = lastState?.kind === "cast";
+    $("subMode").value = draft.mode;
+    $("subSize").value = draft.size;
+    $("subSearch").value = "";
+    if (track()) {
+      $("subDelay").value = track().delay / 1000;
+      showMode();
+      atTime();
+    }
+  }
+  async function loadSubtitles() {
+    if (lastState?.last_cast?.available) {
+      const data = await subRequest();
+      if (!data) return;
+      draft = data.subtitles;
+    } else {
+      draft = {tracks:[], selected:-1, mode:"native", size:"medium"};
+      subMessage();
+    }
+    dirty = false;
+    $("subForm").hidden = $("subApply").disabled = false;
+    showTracks();
+  }
+  function keepLine() {
+    if (!track()) return true;
+    const start = Math.round($("subStart").valueAsNumber * 1000);
+    const end = Math.round($("subEnd").valueAsNumber * 1000);
+    const delay = Math.round($("subDelay").valueAsNumber * 1000);
+    const text = $("subText").value.trim();
+    if (!(Math.abs(delay) <= 3600000)) {
+      subMessage("Enter a delay within one hour.", true);
+      $("subDelay").focus();
+      return false;
+    }
+    if (!text || !(0 <= start && start < end && end <= 360000000)) {
+      $("subEditor").open = true;
+      subMessage("Enter text and an end time after the start.", true);
+      $(text ? "subEnd" : "subText").focus();
+      return false;
+    }
+    track().cues[line] = [start, end, text];
+    track().delay = delay;
+    return true;
+  }
+  $("subs").ontoggle = () => { if ($("subs").open && !draft) loadSubtitles(); };
+  $("subReset").onclick = () => {
+    if (!dirty || confirm("Discard your changes and reload the saved tracks?")) loadSubtitles();
+  };
+  $("subTrack").onchange = e => {
+    if (!keepLine()) { e.target.value = draft.selected; return; }
+    draft.selected = Number(e.target.value);
+    showTracks();
+    markDirty();
+  };
+  $("subMode").onchange = e => { draft.mode = e.target.value; showMode(); markDirty(); };
+  $("subSize").onchange = e => { draft.size = e.target.value; markDirty(); };
+  for (const id of ["subStart", "subEnd", "subText", "subDelay"]) $(id).oninput = markDirty;
+  function adjustDelay(delta) {
+    const delay = Math.round(($("subDelay").valueAsNumber || 0) * 1000) + delta;
+    $("subDelay").value = Math.max(-3600000, Math.min(3600000, delay)) / 1000;
+    markDirty();
+  }
+  $("subEarlier").onclick = () => adjustDelay(-500);
+  $("subLater").onclick = () => adjustDelay(500);
+  $("subPrev").onclick = () => { if (keepLine()) showLine(line - 1); };
+  $("subNext").onclick = () => { if (keepLine()) showLine(line + 1); };
+  $("subNow").onclick = () => { if (keepLine()) atTime(); };
+  $("subFind").onclick = () => {
+    if (!keepLine()) return;
+    const term = $("subSearch").value.trim().toLowerCase();
+    if (!term) return $("subSearch").focus();
+    const cues = track().cues;
+    for (let n = 1; n <= cues.length; n++) {
+      const i = (line + n) % cues.length;
+      if (cues[i][2].toLowerCase().includes(term)) {
+        subMessage(dirty ? "Unsaved changes" : "");
+        return showLine(i);
+      }
+    }
+    subMessage("No matching line.", true);
+  };
+  $("subSearch").onkeydown = e => { if (e.key === "Enter") $("subFind").click(); };
+  $("subAdd").onclick = () => {
+    if (!keepLine()) return;
+    const start = track().cues[line][1];
+    track().cues.splice(line + 1, 0, [start, start + 2000, ""]);
+    showLine(line + 1);
+    $("subText").focus();
+    markDirty();
+  };
+  $("subDelete").onclick = () => {
+    if (track().cues.length <= 1 || ($("subText").value && !confirm("Delete this line?"))) return;
+    track().cues.splice(line, 1);
+    showLine(line);
+    markDirty();
+  };
+  $("subNew").onclick = () => {
+    if (!keepLine()) return;
+    if (draft.tracks.length >= 12) return subMessage("Remove a track before adding another.", true);
+    const start = subTime();
+    draft.selected = draft.tracks.push({label:"New track " + (draft.tracks.length + 1), delay:0, cues:[[start, start+2000, ""]]}) - 1;
+    showTracks();
+    $("subEditor").open = true;
+    $("subText").focus();
+    markDirty();
+  };
+  $("subRemove").onclick = () => {
+    if (!confirm("Remove this track from the subtitle list?")) return;
+    draft.tracks.splice(draft.selected, 1);
+    draft.selected = -1;
+    showTracks();
+    markDirty();
+  };
+  $("subImport").onclick = () => $("subFile").click();
+  $("subFile").onchange = async e => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file || !keepLine()) return;
+    if (file.size > 2097152) return subMessage("Choose a file up to 2 MiB.", true);
+    if (draft.tracks.length >= 12) return subMessage("This video already has 12 tracks.", true);
+    let text;
+    try { text = new TextDecoder("utf-8", {fatal:true}).decode(await file.arrayBuffer()); }
+    catch { return subMessage("Choose a UTF-8 subtitle file.", true); }
+    if (!draft || !token) return;
+    const data = await subRequest({action:"import", track:{label:file.name, text}});
+    if (!data) return;
+    draft.selected = draft.tracks.push(data.track) - 1;
+    showTracks();
+    markDirty();
+  };
+  $("subExport").onclick = () => {
+    if (!keepLine()) return;
+    function stamp(ms) {
+      const pad = n => String(Math.floor(n)).padStart(2, "0");
+      return pad(ms/3600000) + ":" + pad(ms/60000%60) + ":" + pad(ms/1000%60) + "," + String(ms%1000).padStart(3,"0");
+    }
+    const {cues,delay} = track();
+    const blocks = cues.filter(c => c[1]+delay > 0).sort((a,b) => a[0]-b[0]).map(([a,b,text],i) =>
+      [i+1, stamp(Math.max(0,a+delay))+" --> "+stamp(b+delay), text.replace(/\n+/g,"\r\n")].join("\r\n"));
+    if (!blocks.length) return subMessage("This delay would hide every subtitle.", true);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob(["\ufeff",blocks.join("\r\n\r\n"),"\r\n"], {type:"application/x-subrip"}));
+    link.download = "subtitles.srt";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  };
+  $("subApply").onclick = async () => {
+    if (!keepLine()) return;
+    const apply = !!lastState.casting;
+    const data = await subRequest({action:apply ? "apply" : "save", subtitles:draft});
+    if (!data) return;
+    draft.revision = data.revision;
+    dirty = false;
+    for (const t of draft.tracks) t.cues.sort((a,b) => a[0]-b[0]);
+    showTracks();
+    subMessage(apply ? "Saved. Playback restart requested." : "Saved for the next reconnect.");
+    pollOnce();
+  };
+
+  function renderState(s) {
+    lastState = s;
+    syncSubtitleState(s);
+    $("offlineBanner").hidden = true;
+    renderAwake(s.awake, s.casting);
+    renderStage(s);
+
+    const autoVal = !!s.auto_recover;
+    $("autoRecoverToggle").checked = autoVal;
+    $("autoRecoverToggleIdle").checked = autoVal;
+
+    if (s.casting) {
+      showView("active");
+      const tv = s.tv || {};
+      const st = String(tv.state || "").toUpperCase();
+      const holdingState = Date.now() < stateHoldUntil;
+      const paused = holdingState ? holdPaused : (st === "PAUSED_PLAYBACK");
+      const trans = !holdingState && st === "TRANSITIONING";
+      const liveDot = $("liveDot");
+      liveDot.hidden = false;
+      liveDot.classList.toggle("warn", !tv.reachable || trans);
+
+      $("headerTitle").textContent = s.name || s.device || "TV";
+      $("headerSub").textContent = jumpTarget !== null
+        ? "Seeking…"
+        : (paused ? "Paused" : (trans ? "Loading…" : (tv.reachable ? "Playing" : "Connecting…")));
+      $("activeTitle").textContent = s.title || "Casting";
+      $("activeQuality").textContent = s.quality === "wifi" ? "720p" : (s.quality && s.quality !== "best" ? s.quality : "");
+
+      tvDur = Number(tv.dur) || 0;
+      tvPos = Number(tv.pos) || 0;
+      const canSeek = tvDur > 0 && s.kind === "dlna";
+      if (jumpTarget !== null && (Date.now() >= jumpUntil || Math.abs(tvPos - jumpTarget) < 3)) {
+        jumpTarget = null;
+        skipOrigin = null;
+      }
+
+      $("timelineBlock").classList.toggle("disabled", !canSeek);
+      document.querySelectorAll("[data-skip], #jumpInput, #jumpBtn").forEach((el) => { el.disabled = !canSeek; });
+
+      if (canSeek && !ruler.userPickedZoom) {
+        const autoZoom = tvDur >= 900 ? 600 : 120;
+        if (ruler.windowSec !== autoZoom) setZoom(autoZoom, false);
+      }
+
+      if (!isScrubbing()) {
+        renderTimelineVisual(canSeek ? (jumpTarget !== null ? jumpTarget : tvPos) : tvPos, canSeek ? tvDur : 0);
+      }
+
+      const isDlna = s.kind === "dlna";
+      $("playPauseBtn").disabled = !isDlna;
+      renderPlayPause(paused);
+
+      const hasVol = isDlna && typeof tv.volume === "number" && tv.volume >= 0;
+      $("volCard").hidden = !hasVol;
+      if (hasVol && !volDrag.active && Date.now() >= volHoldUntil) {
+        setVolVisual(tv.volume, !!tv.muted);
+      }
+
+      $("epRow").hidden = !s.extension_online;
+      $("prevEpBtn").disabled = !!s.ep_switching;
+      $("nextEpBtn").disabled = !!s.ep_switching;
+      return;
+    }
+
+    const lc = s.last_cast || {};
+    $("liveDot").hidden = true;
+    if (lc.available) {
+      showView("reconnect");
+      $("headerTitle").textContent = lc.name || lc.device || "LAN Cast";
+      const reasonMap = {
+        disconnected: ["Disconnected", "var(--warn)"],
+        expired: ["Stream link expired", "var(--danger)"],
+        completed: ["Ended", "var(--accent)"],
+        stopped: ["Stopped", "var(--muted)"],
+      };
+      const [label, col] = reasonMap[lc.end_reason] || ["Disconnected", "var(--warn)"];
+      $("headerSub").textContent = label;
+      $("rcStatus").textContent = label;
+      $("rcStatus").style.color = col;
+      $("rcTitle").textContent = lc.title || "Last video";
+      $("rcDevice").textContent = lc.name || lc.device || "TV";
+      $("rcWhen").textContent = fmtAgo(lc.ended_at);
+
+      const pos = Number(lc.pos) || 0;
+      const dur = Number(lc.dur) || 0;
+      if (pos > 0) {
+        $("rcPosRow").hidden = false;
+        $("rcPosVal").textContent = dur > 0 ? `${fmtClock(pos)} / ${fmtClock(dur)}` : fmtClock(pos);
+      } else {
+        $("rcPosRow").hidden = true;
+      }
+      if (!reconnectingBusy) {
+        $("reconnectBtn").disabled = false;
+        $("restartBtn").disabled = false;
+        $("reconnectLbl").textContent = pos > 5 ? `Reconnect · ${fmtClock(Math.max(0, pos - 3))}` : "Reconnect";
+      }
+      $("restartBtn").hidden = pos <= 5;
+      $("rcNextEpBtn").hidden = !s.extension_online;
+      return;
+    }
+
+    showView("idle");
+    $("headerTitle").textContent = "LAN Cast";
+    $("headerSub").textContent = "";
+  }
+
+  async function pollOnce() {
+    if (!token || polling) return;
+    polling = true;
+    try {
+      const owner = token;
+      const { data } = await api("/remote/state");
+      if (token && owner === token && data && data.ok) renderState(data);
+    } catch (e) {
+      if (e && e.unauthorized) {
+        token = "";
+        localStorage.removeItem(TOKEN_KEY);
+        stopPolling();
+        showView("pair");
+        notify("Pairing reset. Enter the new PIN or scan QR.", "err");
+        return;
+      }
+      $("offlineBanner").hidden = false;
+    } finally {
+      polling = false;
+    }
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollOnce();
+    pollTimer = setInterval(() => {
+      if (document.visibilityState === "visible") pollOnce();
+    }, 1400);
+  }
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+  async function sendControl(params) {
+    const body = new URLSearchParams(params).toString();
+    const { data } = await api("/remote/control", { method: "POST", body, timeoutMs: 8000 });
+    if (!data || !data.ok) throw new Error((data && data.error) || "Command failed");
+    return data;
+  }
+
+  function queueJump(delta) {
+    if (tvDur <= 0) return;
+    haptic(8);
+    clearTimeout(jumpTimer);
+    clearTimeout(skipDeltaTimer);
+    if (skipOrigin === null) skipOrigin = jumpTarget !== null ? jumpTarget : tvPos;
+    jumpTarget = Math.round(Math.max(0, Math.min(tvDur - 2, (jumpTarget ?? tvPos) + delta)));
+    jumpUntil = Date.now() + 5000;
+    renderTimelineVisual(jumpTarget, tvDur);
+    $("headerSub").textContent = "Seeking…";
+    skipDeltaTimer = setTimeout(() => {
+      skipOrigin = null;
+      if (!isScrubbing()) renderTimelineVisual(activePos(), tvDur);
+    }, 1500);
+    jumpTimer = setTimeout(async () => {
+      const target = jumpTarget;
+      if (target === null) return;
+      try {
+        const res = await sendControl({ action: "seek", t: String(target) });
+        if (res.buffered) {
+          jumpUntil = Date.now() + 14000;
+          $("headerSub").textContent = "Buffering…";
+        }
+      } catch (e) {
+        jumpTarget = null;
+        skipOrigin = null;
+        notify(e.message || "Seek failed", "err");
+      }
+    }, 240);
+  }
+
+  async function doReconnect(fromStart = false) {
+    if (reconnectingBusy) return;
+    haptic(10);
+    reconnectingBusy = true;
+    $("reconnectBtn").disabled = true;
+    $("restartBtn").disabled = true;
+    $("forceReconnectBtn").disabled = true;
+    $("reconnectLbl").textContent = "Reconnecting…";
+    try {
+      const body = fromStart ? "from_start=1" : "";
+      const { data } = await api("/remote/reconnect", { method: "POST", body, timeoutMs: 15000 });
+      if (data && data.ok) {
+        await pollOnce();
+      } else {
+        notify((data && data.error) || "Could not reconnect", "err");
+      }
+    } catch (e) {
+      notify((e && e.message) || "Laptop unreachable", "err");
+    } finally {
+      reconnectingBusy = false;
+      $("reconnectBtn").disabled = false;
+      $("restartBtn").disabled = false;
+      $("forceReconnectBtn").disabled = false;
+      if (lastState && !lastState.casting) renderState(lastState);
+    }
+  }
+
+  $("pairForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const raw = $("pairInput").value.trim();
+    if (!raw) return;
+    $("pairSubmitBtn").disabled = true;
+    try {
+      const param = /^\d{6}$/.test(raw) ? `pin=${encodeURIComponent(raw)}` : `token=${encodeURIComponent(raw)}`;
+      const { data } = await api("/remote/pair", { method: "POST", body: param });
+      if (data && data.ok && data.token) {
+        token = data.token;
+        localStorage.setItem(TOKEN_KEY, token);
+        $("pairInput").value = "";
+        startPolling();
+      } else {
+        notify((data && data.error) || "Invalid PIN", "err");
+      }
+    } catch (err) {
+      notify((err && err.message) || "Connection failed", "err");
+    } finally {
+      $("pairSubmitBtn").disabled = false;
+    }
+  });
+
+  $("playPauseBtn").addEventListener("click", async () => {
+    haptic(10);
+    const nextPaused = $("playPauseLbl").textContent !== "Play";
+    holdPaused = nextPaused;
+    stateHoldUntil = Date.now() + 2600;
+    renderPlayPause(nextPaused);
+    $("headerSub").textContent = nextPaused ? "Paused" : "Playing";
+    try {
+      const r = await sendControl({ action: nextPaused ? "pause" : "play" });
+      const actualPaused = r.state === "PAUSED_PLAYBACK";
+      holdPaused = actualPaused;
+      renderPlayPause(actualPaused);
+      $("headerSub").textContent = actualPaused ? "Paused" : "Playing";
+    } catch (e) {
+      stateHoldUntil = 0;
+      notify(e.message || "TV unreachable", "err");
+      pollOnce();
+    }
+  });
+
+  document.querySelectorAll("[data-skip]").forEach((btn) => {
+    btn.addEventListener("click", () => queueJump(Number(btn.dataset.skip) || 0));
+  });
+
+  async function submitJump() {
+    const sec = parseTimestamp($("jumpInput").value);
+    if (sec < 0) return notify("Use MM:SS or H:MM:SS", "err");
+    haptic(8);
+    $("jumpInput").value = "";
+    $("jumpInput").blur();
+    await commitSeek(sec);
+  }
+  $("jumpBtn").addEventListener("click", submitJump);
+  $("jumpInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitJump(); });
+
+  $("muteBtn").addEventListener("click", async () => {
+    haptic(8);
+    const nextMuted = !tvMuted;
+    volHoldUntil = Date.now() + 2600;
+    setVolVisual(tvVol, nextMuted);
+    try {
+      const r = await sendControl({ action: "mute", muted: nextMuted ? "1" : "0" });
+      setVolVisual(tvVol, !!r.muted);
+    } catch (e) {
+      volHoldUntil = 0;
+      notify(e.message || "Mute failed", "err");
+      pollOnce();
+    }
+  });
+
+  async function requestEpisode(delta) {
+    haptic(8);
+    try {
+      await sendControl({ action: "episode", delta: String(delta) });
+      pollOnce();
+    } catch (e) { notify(e.message || "Episode switch unavailable", "err"); }
+  }
+  $("prevEpBtn").addEventListener("click", () => requestEpisode(-1));
+  $("nextEpBtn").addEventListener("click", () => requestEpisode(1));
+  $("rcNextEpBtn").addEventListener("click", () => requestEpisode(1));
+
+  $("forceReconnectBtn").addEventListener("click", () => doReconnect(false));
+  $("reconnectBtn").addEventListener("click", () => doReconnect(false));
+  $("restartBtn").addEventListener("click", () => doReconnect(true));
+
+  $("stopBtn").addEventListener("click", async () => {
+    haptic(10);
+    const now = Date.now();
+    if (now > stopArmedUntil) {
+      stopArmedUntil = now + 3500;
+      $("stopBtn").classList.add("armed");
+      $("stopLbl").textContent = "Tap again";
+      clearTimeout(stopArmTimer);
+      stopArmTimer = setTimeout(() => {
+        stopArmedUntil = 0;
+        $("stopBtn").classList.remove("armed");
+        $("stopLbl").textContent = "Stop";
+      }, 3500);
+      return;
+    }
+    stopArmedUntil = 0;
+    clearTimeout(stopArmTimer);
+    $("stopBtn").classList.remove("armed");
+    $("stopLbl").textContent = "Stop";
+    try {
+      await sendControl({ action: "stop" });
+      await pollOnce();
+    } catch (e) { notify(e.message || "Stop failed", "err"); }
+  });
+
+  $("sleepNowBtn").addEventListener("click", async () => {
+    haptic(8);
+    try {
+      await sendControl({ action: "sleep" });
+      await pollOnce();
+    } catch (e) { notify(e.message || "Failed", "err"); }
+  });
+
+  async function toggleAutoRecover(checked) {
+    try { await sendControl({ action: "auto_recover", enabled: checked ? "1" : "0" }); }
+    catch (e) { notify(e.message || "Failed", "err"); pollOnce(); }
+  }
+  $("autoRecoverToggle").addEventListener("change", (e) => toggleAutoRecover(e.target.checked));
+  $("autoRecoverToggleIdle").addEventListener("change", (e) => toggleAutoRecover(e.target.checked));
+
+  $("retryConnBtn").addEventListener("click", () => { haptic(6); pollOnce(); });
+  $("noticeCloseBtn").addEventListener("click", () => { $("noticeBanner").hidden = true; clearTimeout(noticeTimer); });
+  $("unpairBtn").addEventListener("click", () => {
+    token = "";
+    localStorage.removeItem(TOKEN_KEY);
+    stopPolling();
+    showView("pair");
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && token) pollOnce();
+  });
+  window.addEventListener("focus", () => { if (token) pollOnce(); });
+
+  initTheme();
+  const fromHash = extractHashToken();
+  if (fromHash) {
+    token = fromHash;
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    token = localStorage.getItem(TOKEN_KEY) || "";
+  }
+  if (token) startPolling();
+  else showView("pair");
+})();
+</script>
+</body>
+</html>

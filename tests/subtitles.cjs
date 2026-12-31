@@ -1,0 +1,54 @@
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const code = fs.readFileSync(__dirname + "/../extension/subtitles.js","utf8");
+const ctx = {URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout};
+const track = {label:"Arabic", kind:"subtitles", mode:"disabled",
+  get cues() { return this.mode === "disabled" ? null : [{text:"Test",startTime:125.5,endTime:127}]; }};
+const loaded = {label:"English", kind:"captions", mode:"showing", cues:[{text:"<b>Hello</b>", startTime:0, endTime:1}]};
+const video = {textTracks:[track,loaded,{kind:"chapters",cues:[]}],querySelectorAll:()=>[{track,src:"https://cdn.test/ar.vtt?key=private"}]};
+ctx.document = {querySelectorAll:()=>[video]};
+ctx.browser = {scripting:{executeScript:async ({func,args})=>[{frameId:2,result:await func(...args)}]}};
+const subs = vm.runInNewContext(code+"\nSubtitles",ctx);
+(async()=>{
+  assert.equal(subs.isFile("https://cdn.test/a.vtt?token=xxx",""),true);
+  assert.equal(subs.isFile("https://cdn.test/a","application/x-subrip"),true);
+  assert.equal(subs.isFile("https://cdn.test/a.mp4","video/mp4"),false);
+  const items = await subs.scan(1);
+  assert.equal(items.length,2);
+  assert.equal(items[0].loaded,false);
+  const catalog = await subs.collect(1,{choice:items[0],share:true,delay:-500});
+  assert.equal(track.mode,"disabled");
+  assert.equal(catalog.tracks.length,2);
+  assert.equal(catalog.tracks[0].delay,-500);
+  assert.equal(catalog.tracks[0].cues[0][0],125500);
+  assert.equal(catalog.tracks[1].cues[0][2],"Hello");
+  const post = subs.post("device=tv",catalog);
+  assert.equal(post.headers["Content-Type"],"application/json");
+  assert.ok(!post.body.includes("private"));
+  assert.equal(subs.post("device=tv",null).body,"device=tv");
+  assert.equal((await subs.collect(1,{share:true})).selected,-1);
+  assert.equal((await subs.collect(1,{preferred:"English",share:true})).selected,0);
+  assert.equal(await subs.collect(1,{}),null);
+  const manifest = '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Deutsch",URI="de/list.m3u8"';
+  const [choice] = subs.manifestTracks(manifest,"https://cdn.test/master.m3u8");
+  assert.equal(choice.label,"Deutsch");
+  assert.equal(choice.src,"https://cdn.test/de/list.m3u8");
+  const files = {
+    "list.m3u8":"#EXTM3U\n#EXTINF:5,\na.vtt\n#EXTINF:5,\nb.vtt\n#EXT-X-ENDLIST",
+    "a.vtt":"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n\n00:01.000 --> 00:02.000\nA",
+    "b.vtt":"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1350000\n\n00:01.000 --> 00:02.000\nB"
+  };
+  ctx.fetch = async (url,opts)=>{
+    assert.equal(opts.credentials,"omit");
+    return new Response(files[url.split("/").pop()]);
+  };
+  const additional = await subs.collect(1,{extras:[items[0],choice]});
+  assert.equal(additional.selected,-1);
+  assert.equal(additional.tracks.length,2);
+  assert.equal(track.mode,"disabled");
+  const playlist = await subs.collect(1,{choice});
+  assert.match(playlist.tracks[0].text,/00:00:06.000 --> 00:00:07.000\nB/);
+  await assert.rejects(subs.collect(1,{choice:{src:"file:///etc/hosts"}}),/Unsupported/);
+  console.log("Subtitle discovery, disabled track restoration, episode preference, timed WebVTT and privacy passed");
+})().catch(err=>{console.error(err);process.exitCode=1;});

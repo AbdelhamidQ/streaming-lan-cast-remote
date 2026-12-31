@@ -4,36 +4,45 @@
 <meta charset="utf-8">
 <style>
   :root {
-    --bg:#16181c; --fg:#e6e6e6; --muted:#8a8f98; --card:#1c1f24;
-    --border:#2a2e35; --accent:#2563eb; --accent-fg:#ffffff;
+    --bg: #0e131a; --fg: #eef3fa; --muted: #93a4ba; --card: #161d27;
+    --border: #2a3647; --accent: #5eead4; --accent-fg: #082320; --ghost: #212b38;
   }
   @media (prefers-color-scheme: light) {
     :root {
-      --bg:#ffffff; --fg:#1a1d23; --muted:#6b7280; --card:#f3f4f6;
-      --border:#e2e5ea; --accent:#2563eb; --accent-fg:#ffffff;
+      --bg: #f3f6fa; --fg: #121a24; --muted: #54657a; --card: #ffffff;
+      --border: #d4dee8; --accent: #0d7a6c; --accent-fg: #ffffff; --ghost: #e9eff5;
     }
   }
-  body { font:13px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--fg);
-         margin:0; padding:18px; max-width:460px; }
-  h1 { font-size:15px; margin:0 0 4px; }
-  p.muted { color:var(--muted); margin:6px 0 14px; }
-  label { display:block; font-weight:600; margin-bottom:6px; }
-  input { width:100%; box-sizing:border-box; padding:9px 10px; border-radius:8px;
-          border:1px solid var(--border); background:var(--card); color:var(--fg);
-          font:13px ui-monospace, monospace; }
-  .row { display:flex; gap:10px; align-items:center; margin-top:12px; }
-  .trow { display:flex; gap:8px; align-items:center; }
-  .trow input { flex:1; min-width:0; }
-  button { padding:9px 16px; border:0; border-radius:8px; cursor:pointer;
-           font-weight:600; color:var(--accent-fg); background:var(--accent); }
-  button.ghost { background:var(--card); color:var(--fg); border:1px solid var(--border); }
-  #saved { font-size:12px; opacity:0; transition:opacity .2s; }
-  #saved.on { opacity:1; }
+  * { box-sizing: border-box; }
+  body {
+    font: 13px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--fg);
+    margin: 0; padding: 20px; max-width: 460px;
+  }
+  h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.2px; margin: 0 0 6px; }
+  p.muted { color: var(--muted); margin: 4px 0 14px; font-size: 12.5px; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 12.5px; }
+  input {
+    width: 100%; padding: 9px 11px; border-radius: 9px;
+    border: 1px solid var(--border); background: var(--card); color: var(--fg);
+    font: 13px ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+  .trow { display: flex; gap: 8px; align-items: center; }
+  .trow input { flex: 1; min-width: 0; }
+  button {
+    padding: 9px 16px; border: 0; border-radius: 9px; cursor: pointer;
+    font-weight: 600; font-size: 13px; color: var(--accent-fg); background: var(--accent);
+  }
+  button.ghost { background: var(--ghost); color: var(--fg); border: 1px solid var(--border); }
+  #saved { font-size: 12px; opacity: 0; transition: opacity .2s; }
+  #saved.on { opacity: 1; }
 </style>
 </head>
 <body>
-  <h1 data-i18n="optionsTitle">Streaming LAN Cast: Settings</h1>
-  <p class="muted" id="optionsHelp" data-i18n="optionsHelp">Paste the helper's token. You'll find it in the file ~/.streaming-lan-cast/token in your home folder (the helper also prints it on startup).</p>
+  <h1 data-i18n="optionsTitle">LAN Cast Settings</h1>
+  <p class="muted" id="optionsHelp" data-i18n="optionsHelp">Paste the helper token from ~/.streaming-lan-cast/token (also printed when the helper starts).</p>
   <p class="muted" id="serverInfo" hidden></p>
   <label for="token" id="tokenLabel" data-i18n="optionsTokenLabel">Helper token</label>
   <div class="trow">

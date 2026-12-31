@@ -32,8 +32,9 @@ if (Test-Path $TokenFile) {
 }
 Get-Process -Name 'streaming-lan-cast-helper' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
-# 2. Copy helper script and unpacked extension
+# 2. Copy helper script, phone remote UI, and unpacked extension
 Copy-Item -Force (Join-Path $RepoRoot 'helper\streaming-lan-cast-helper.py') $HelperDst
+Copy-Item -Force (Join-Path $RepoRoot 'helper\remote.html') (Join-Path $InstallDir 'remote.html')
 if (Test-Path $ExtDir) { Remove-Item -Recurse -Force $ExtDir }
 Copy-Item -Recurse -Force (Join-Path $RepoRoot 'extension') $ExtDir
 

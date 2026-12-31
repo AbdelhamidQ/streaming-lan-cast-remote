@@ -21,6 +21,7 @@ if [[ -f "${TOKEN_FILE}" ]]; then
 fi
 
 cp -f "${REPO_ROOT}/helper/streaming-lan-cast-helper.py" "${HELPER_DST}"
+cp -f "${REPO_ROOT}/helper/remote.html" "${INSTALL_DIR}/remote.html"
 rm -rf "${EXT_DIR}"
 cp -r "${REPO_ROOT}/extension" "${EXT_DIR}"
 

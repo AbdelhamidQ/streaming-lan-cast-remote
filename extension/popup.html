@@ -9,51 +9,28 @@
     --accent:#2563eb; --accent-fg:#ffffff; --ghost:#2a2e35; --danger:#b91c1c;
     --sel-border:#16a34a; --sel-bg:#15241a;
   }
-  :root[data-theme="light"] {
-    --bg:#ffffff; --fg:#1a1d23; --muted:#6b7280; --name:#111418;
-    --card:#f3f4f6; --border:#e2e5ea; --hover-border:#c7ccd4;
-    --accent:#2563eb; --accent-fg:#ffffff; --ghost:#e5e7eb; --danger:#dc2626;
-    --sel-border:#16a34a; --sel-bg:#e8f6ec;
-  }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme]) {
-      --bg:#ffffff; --fg:#1a1d23; --muted:#6b7280; --name:#111418;
-      --card:#f3f4f6; --border:#e2e5ea; --hover-border:#c7ccd4;
-      --accent:#2563eb; --accent-fg:#ffffff; --ghost:#e5e7eb; --danger:#dc2626;
-      --sel-border:#16a34a; --sel-bg:#e8f6ec;
-    }
-  }
   body {
-    width:332px; margin:0; padding:12px;
-    font:13px/1.4 system-ui, sans-serif;
+    width:356px; margin:0; padding:14px;
+    font:13px/1.45 system-ui, sans-serif;
     background:var(--bg); color:var(--fg);
   }
-  .bar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
-  h1 { font-size:14px; margin:0; display:flex; align-items:center; gap:6px; }
-  h1 .dot { width:8px; height:8px; border-radius:50%; background:var(--border); }
-  h1.live .dot { background:#16a34a; box-shadow:0 0 0 3px rgba(22,163,74,.25); }
-  .themebtn {
-    width:28px; height:28px; flex:none; padding:0; border:0; border-radius:50%;
-    display:flex; align-items:center; justify-content:center;
-    background:var(--ghost); color:var(--fg); cursor:pointer;
-  }
-  .themebtn svg { width:16px; height:16px; }
+  .bar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; }
+  h1 { font-size:15px; margin:0; display:flex; align-items:center; gap:8px; }
   .muted { color:var(--muted); font-size:12px; }
-  #devices { display:flex; flex-direction:column; gap:4px; margin:8px 0; max-height:160px; overflow:auto; }
+  #devices { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-height:152px; overflow:auto; }
   label.dev {
-    display:flex; align-items:center; gap:8px; padding:7px 8px;
-    border:1px solid var(--border); border-radius:8px; cursor:pointer;
-    animation: fadein .25s ease; user-select:none;
+    display:flex; align-items:center; gap:8px; padding:9px 10px;
+    border:1px solid var(--border); border-radius:10px; cursor:pointer;
+    user-select:none;
   }
   label.dev:hover { border-color:var(--hover-border); background:var(--card); }
   label.dev.sel { border-color:var(--sel-border); background:var(--sel-bg); }
   label.dev .name { font-weight:600; }
   label.dev .model { color:var(--muted); font-size:11px; margin-left:auto; }
-  label.dev .ways { display:flex; gap:2px; }
+  label.dev .ways { display:flex; gap:3px; }
   label.dev .way { font-size:10px; line-height:1; padding:3px 6px; border:1px solid var(--border);
                    border-radius:6px; background:transparent; color:var(--muted); cursor:pointer; user-select:none; }
   label.dev .way.on { border-color:var(--sel-border); color:var(--fg); background:var(--sel-bg); }
-  @keyframes fadein { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:none; } }
   .pickhead { display:flex; align-items:center; justify-content:space-between; gap:8px; }
   .spin { width:13px; height:13px; border:2px solid var(--border); border-top-color:var(--accent);
           border-radius:50%; opacity:0; transition:opacity .15s; flex:none; }
@@ -62,21 +39,20 @@
   .ph { padding:10px 4px; }
   .qrow { display:flex; align-items:center; gap:8px; margin-top:8px; }
   .qrow > .muted { flex:0 0 58px; }
-  .qrow select, .qrow input { flex:1; min-width:0; padding:6px 8px; border-radius:7px; font-size:12px;
+  .qrow select, .qrow input { flex:1; min-width:0; padding:6px 8px; border-radius:8px; font-size:12px;
                  background:var(--card); color:var(--fg); border:1px solid var(--border); }
   .qrow button.ghost { flex:none; padding:6px 10px; font-size:12px; }
   .row { display:flex; gap:6px; margin-top:8px; }
   button {
-    flex:1; padding:8px 6px; border:0; border-radius:8px; cursor:pointer;
+    flex:1; padding:8px 8px; border:0; border-radius:9px; cursor:pointer;
     font-weight:600; font-size:12.5px; color:var(--accent-fg); background:var(--accent);
   }
   button.ghost { background:var(--ghost); color:var(--fg); }
-  button.ghost:hover { filter:brightness(1.1); }
   button.danger { background:var(--danger); color:#fff; }
-  button:disabled { opacity:.5; cursor:default; }
-  #status { margin-top:8px; font-size:12px; min-height:16px; color:var(--muted); }
+  button:disabled { opacity:.45; cursor:default; }
+  #status { margin-top:6px; font-size:12px; min-height:16px; color:var(--muted); }
   #status:empty { display:none; }
-  .notice { margin:0 0 10px; padding:8px 10px; border-radius:8px;
+  .notice { margin:0 0 10px; padding:8px 10px; border-radius:9px;
             font-size:12px; line-height:1.4; word-break:break-word; white-space:pre-line;
             background:var(--card); border:1px solid var(--border); color:var(--fg); cursor:pointer; }
   .notice.err { border-color:var(--danger); }
@@ -93,32 +69,19 @@
              color:var(--muted); font-size:12px; cursor:pointer; text-decoration:underline; font-weight:500; }
   .linkbtn:hover { color:var(--fg); }
   .center { text-align:center; }
-  .casting-box { text-align:center; padding:6px 4px 2px; }
-  .casting-box .to { font-size:11px; color:var(--muted); }
-  .casting-box .name { font-size:15px; font-weight:700; margin-top:2px; color:var(--name); }
   .casting-box .what {
-    margin-top:4px; font-size:12px; color:var(--muted);
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
     overflow:hidden; word-break:break-word;
   }
-  /* Custom TV Remote Panel */
-  .remote-card {
-    margin-top:10px; padding:10px; border-radius:10px;
-    background:var(--card); border:1px solid var(--border);
-  }
-  .scrub-times { display:flex; justify-content:space-between; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; margin-bottom:3px; }
-  .scrub-slider, .vol-slider {
-    width:100%; margin:0; accent-color:var(--accent); cursor:pointer;
-  }
-  .skip-row { display:flex; gap:4px; margin-top:8px; }
+  .scrub-times { display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; margin-bottom:4px; }
+  .scrub-slider, .vol-slider { width:100%; margin:0; accent-color:var(--accent); cursor:pointer; }
+  .skip-row { display:flex; gap:5px; margin-top:8px; }
   .skip-row button { padding:6px 2px; font-size:11.5px; font-weight:600; }
-  .skip-row button.intro { background:var(--accent); color:var(--accent-fg); }
   .transport-row { display:flex; gap:6px; margin-top:8px; }
-  .transport-row button { padding:8px 6px; font-size:12px; }
   .transport-row #tvPlayPause { flex:1.35; }
   .jump-row { display:flex; gap:5px; margin-top:8px; align-items:center; }
   .jump-row input {
-    width:78px; flex:none; padding:6px 7px; border-radius:7px; font-size:12px;
+    width:80px; flex:none; padding:6px 7px; border-radius:8px; font-size:12px;
     background:var(--bg); color:var(--fg); border:1px solid var(--border);
     font-variant-numeric:tabular-nums;
   }
@@ -129,13 +92,13 @@
   .vol-row .vol-val { flex:0 0 26px; text-align:right; font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; }
   .toggle-row {
     display:flex; align-items:center; justify-content:space-between;
-    margin-top:8px; padding:6px 9px; border-radius:8px;
+    margin-top:8px; padding:7px 10px; border-radius:9px;
     background:var(--card); border:1px solid var(--border);
     font-size:12px; cursor:pointer; user-select:none;
   }
   .toggle-row input { width:15px; height:15px; accent-color:var(--accent); cursor:pointer; margin:0; }
   .ep-status { margin-top:6px; font-size:11.5px; color:var(--accent); text-align:center; }
-  .qtrig { flex:1; min-width:0; display:flex; align-items:center; gap:6px; padding:6px 8px; border-radius:7px;
+  .qtrig { flex:1; min-width:0; display:flex; align-items:center; gap:6px; padding:6px 8px; border-radius:8px;
            background:var(--card); color:var(--fg); border:1px solid var(--border); cursor:pointer; font-size:12px; }
   .qtrig:hover { border-color:var(--hover-border); }
   .qtrig .qtl { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
@@ -153,38 +116,43 @@
   .qm-back { display:flex; align-items:center; gap:6px; padding:6px 8px; color:var(--muted); font-size:11px;
              cursor:pointer; border-bottom:1px solid var(--border); margin-bottom:3px; }
   .qm-sep { height:1px; background:var(--border); margin:4px 6px; }
-  body { width:352px; padding:14px; }
-  .casting-box { text-align:left; padding:0 2px; }
-  .casting-box .name { font-size:14px; }
-  .casting-box .what { font-size:12px; margin-top:2px; }
-  .remote-card { padding:12px; border-radius:14px; }
-  .scrub-times { font-size:12px; color:var(--fg); font-weight:600; }
-  #tvStateLbl { color:var(--muted); font-weight:500; }
-  #tvScrub { height:20px; }
-  #tvPlayPause, #castBtn { min-height:38px; font-size:13px; }
-  .skip-row button { min-height:32px; font-size:12px; }
-  .skip-row button.intro { background:var(--ghost); color:var(--fg); }
-  button:not(:disabled):active { transform:scale(.97); }
-  button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  #resumeSaved { width:100%; margin-top:8px; padding:10px; }
-  #stopBtn { background:transparent; color:var(--fg); border:1px solid var(--border); }
-  #stopBtn:hover { color:white; background:var(--danger); }
-  summary { cursor:pointer; padding:6px 0; font-size:12px; font-weight:600; }
-  details { border-top:1px solid var(--border); padding-top:4px; }
-  details small, #recoveryStatus, #transportHint { color:var(--muted); font-size:12px; }
-  details small { display:block; margin-top:6px; }
-  select, #offset { border:1px solid var(--border); border-radius:6px; color:var(--fg); background:var(--bg); padding:4px; }
-  #offset { height:auto; }
-  #transportHint { margin-top:6px; }
-  #notice { position:sticky; top:0; z-index:3; }
-  </style>
+</style>
 <link rel="stylesheet" href="remote.css">
 </head>
 <body>
   <div class="bar">
-    <h1 id="title"><svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 10V6Q4 4 6 4H23Q25 4 25 6V20Q25 22 23 22H17"/><path d="M4 14Q13 14 13 23M4 18Q9 18 9 23M4 22L5 23"/></svg> LAN Cast <span class="dot"></span></h1>
-    <button id="themeBtn" class="themebtn" title="" aria-label="theme"></button>
+    <h1 id="title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 9 9"/><path d="M2 16a5 5 0 0 1 5 5"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg> LAN Cast <span class="dot"></span></h1>
+    <div class="bar-actions">
+      <button id="phoneBtn" type="button" class="iconbtn" title="Phone remote" aria-label="Phone remote" aria-expanded="false" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+      </button>
+      <button id="themeBtn" class="themebtn" title="" aria-label="theme"></button>
+    </div>
   </div>
+
+  <!-- Inline Phone Remote QR Handoff Panel -->
+  <section id="phonePanel" class="phone-panel" hidden>
+    <div class="phone-panel-head">
+      <span class="phone-panel-title">Phone remote</span>
+      <button id="phoneCloseBtn" type="button" class="ghost" style="flex:none;padding:3px 8px;font-size:11.5px">Hide</button>
+    </div>
+    <div class="phone-panel-body">
+      <div id="phoneQr" class="qr-box"></div>
+      <div class="phone-meta">
+        <div id="phoneUrlText" class="phone-url">Loading…</div>
+        <div class="phone-pin-row">
+          <span>PIN</span>
+          <span id="phonePin" class="phone-pin">------</span>
+        </div>
+        <div id="phoneAwakeNote" class="phone-awake"></div>
+      </div>
+    </div>
+    <div class="phone-actions">
+      <button id="phoneCopyBtn" type="button">Copy link</button>
+      <button id="phoneOpenBtn" type="button" class="ghost">Open</button>
+      <button id="phoneResetBtn" type="button" class="ghost" title="Invalidate paired phones and create a new link">Reset</button>
+    </div>
+  </section>
 
   <section id="journey" hidden>
     <button id="journeyHead" aria-expanded="true" aria-controls="journeyBody">
@@ -226,34 +194,30 @@
   <!-- view: pick a device -->
   <div id="pickerView" hidden>
     <div class="pickhead">
-      <span class="muted" data-i18n="pickerPrompt">Choose where to cast the current tab</span>
+      <span class="muted" data-i18n="pickerPrompt">Choose a TV</span>
       <span id="spin" class="spin"></span>
     </div>
     <div id="devices"></div>
     <div id="status"></div>
-    <div class="qrow">
-      <span class="muted" data-i18n="qualityLabel">Quality</span>
-      <button type="button" id="quality" class="qtrig" data-q="best"><span class="qtl" data-i18n="qualityBest">Best available</span><span class="qtc">▾</span></button>
-      <span id="qSpin" class="spin"></span>
+
+    <div class="opt-grid">
+      <div class="opt-cell">
+        <span class="lbl" data-i18n="qualityLabel">Quality</span>
+        <div class="qrow-inline">
+          <button type="button" id="quality" class="qtrig" data-q="best"><span class="qtl" data-i18n="qualityBest">Best available</span><span class="qtc">▾</span></button>
+          <span id="qSpin" class="spin"></span>
+        </div>
+      </div>
+      <div class="opt-cell">
+        <span class="lbl">Start at</span>
+        <input aria-label="Start at" id="customStartTime" type="text" spellcheck="false" autocomplete="off" placeholder="Auto or 12:45">
+      </div>
     </div>
     <div id="qualityMenu" class="qmenu" hidden></div>
-    <div class="qrow">
-      <span class="muted">Start at</span>
-      <input aria-label="Start at" id="customStartTime" type="text" spellcheck="false" autocomplete="off" placeholder="Auto (tab time) or 12:45">
-    </div>
-    <button id="manualToggle" class="linkbtn" data-i18n="manualToggle">Cast a stream address</button>
-    <div id="manualRow" class="qrow" hidden>
-      <input id="manualUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://…/stream.m3u8">
-      <button type="button" id="manualPaste" class="ghost" data-i18n="paste">Paste</button>
-    </div>
+
     <button id="resumeSaved" class="ghost" hidden>Resume</button>
-    <details style="margin:8px 0">
-      <summary>Captions · Samsung DLNA</summary>
-      <select id="tracks" style="width:100%;margin:6px 0"><option value="">Off</option></select>
-      <input id="subtitleFile" type="file" accept=".srt,.vtt" style="max-width:100%">
-      <label class="toggle-row">Offset (seconds) <input id="offset" type="number" step=".5" value="0" style="width:64px"></label>
-      <small>Choose a loaded video track or a UTF-8 SRT/VTT file before casting.</small>
-    </details>
+    <button id="resumeLastCast" class="ghost" hidden style="width:100%;margin-top:6px;padding:9px 10px">Reconnect last video</button>
+
     <div id="castRow" class="row"><button id="castBtn" data-i18n="castButton">Cast this tab</button></div>
     <div id="startRow" class="row" hidden>
       <button id="startAtZero">
@@ -270,16 +234,63 @@
       </button>
     </div>
 
+    <button id="manualToggle" class="linkbtn" data-i18n="manualToggle">Cast a stream address</button>
+    <div id="manualRow" class="qrow" hidden>
+      <input id="manualUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://…/stream.m3u8">
+      <button type="button" id="manualPaste" class="ghost" data-i18n="paste">Paste</button>
+    </div>
+
+    <details id="subtitlePanel">
+      <summary>Subtitles <span id="subPick">Off</span></summary>
+      <div class="subRow">
+        <select id="tracks" aria-label="Subtitle track"><option value="-1">Off</option></select>
+        <button id="scanSubs" type="button" class="ghost">Scan again</button>
+      </div>
+      <small id="subStatus">Checking the player…</small>
+      <div class="subRow">
+        <input id="subtitleFile" aria-label="Add subtitle file" type="file" accept=".srt,.vtt,.ass,.ssa">
+        <button id="clearSubFile" type="button" class="ghost" hidden>Clear</button>
+      </div>
+      <div class="subRow">
+        <select id="subtitleMode" aria-label="Subtitle display">
+          <option value="native">TV native</option>
+          <option value="burn">Burn in</option>
+        </select>
+        <select id="subtitleSize" aria-label="Subtitle size" hidden>
+          <option value="small">Small</option><option value="medium" selected>Medium</option><option value="large">Large</option>
+        </select>
+        <label>Delay (s) <input id="offset" type="number" step=".001" min="-3600" max="3600" value="0"></label>
+      </div>
+      <details id="phoneTracks">
+        <summary>More tracks for the phone</summary>
+        <label class="subRow"><input type="checkbox" id="shareSubs"> Always include loaded player tracks</label>
+        <div id="extraTracks"></div>
+        <small>Checked languages are copied for this video. You can switch between them on your phone.</small>
+      </details>
+      <button id="applySubs" type="button" hidden>Apply to TV</button>
+      <small>Open Subtitles on your phone to edit text and timing. Burn-in re-encodes HLS and DASH movies. Google Cast uses native text.</small>
+    </details>
+
     <button id="enableDetect" class="linkbtn" data-i18n="enableDetect" hidden>Enable source detection</button>
   </div>
 
   <!-- view: casting + Full TV Remote -->
   <div id="castingView" hidden>
     <div class="casting-box">
-      <div class="to"><span data-i18n="castingTo">Casting to</span></div>
-      <div class="name" id="castingName"></div>
+      <div class="casting-head">
+        <div class="name" id="castingName"></div>
+      </div>
       <div class="what" id="castingTitle"></div>
     </div>
+
+    <button type="button" id="phoneStrip" class="phone-strip" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+      <span class="phone-strip-text">
+        <span class="phone-strip-title">Control from phone</span>
+        <span id="phoneStripSub" class="phone-strip-sub">Scan QR code to take over and close laptop</span>
+      </span>
+      <span class="chev">QR</span>
+    </button>
 
     <div id="tvRemoteCard" class="remote-card">
       <div class="scrub-times">
@@ -291,9 +302,15 @@
 
       <div id="transportHint" hidden></div>
       <div class="transport-row">
-        <button type="button" id="epPrevBtn" class="ghost" title="Previous Episode">Previous</button>
+        <button type="button" id="epPrevBtn" class="ghost" title="Previous Episode">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+          <span>Prev</span>
+        </button>
         <button type="button" id="tvPlayPause">Pause</button>
-        <button type="button" id="epNextBtn" class="ghost" title="Next Episode">Next</button>
+        <button type="button" id="epNextBtn" class="ghost" title="Next Episode">
+          <span>Next</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+        </button>
       </div>
 
       <div class="skip-row">
@@ -301,17 +318,17 @@
         <button type="button" class="ghost" data-skip="-10">-10s</button>
         <button type="button" class="ghost" data-skip="10">+10s</button>
         <button type="button" class="ghost" data-skip="30">+30s</button>
-        <button type="button" class="intro" data-skip="90" title="Skip Intro (+1m30s)">Intro +90</button>
+        <button type="button" class="intro" data-skip="90" title="Skip Intro (+1m30s)">+90s</button>
       </div>
 
       <div class="jump-row">
         <input aria-label="Jump to time" id="tvJumpInput" type="text" spellcheck="false" autocomplete="off" placeholder="12:45">
         <button type="button" id="tvJumpBtn" class="ghost">Go</button>
-        <button type="button" id="tvTabSyncBtn" class="ghost" title="Jump TV to laptop player time">↻ Tab</button>
+        <button type="button" id="tvTabSyncBtn" class="ghost" title="Jump TV to laptop player time">Tab time</button>
       </div>
 
       <div class="vol-row">
-        <button type="button" id="tvMuteBtn" class="ghost" title="Mute TV" aria-label="Mute TV" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M16 9q3 3 0 6M19 6q6 6 0 12"/><path class="silent" d="m16 9 6 6m0-6-6 6"/></svg></button>
+        <button type="button" id="tvMuteBtn" class="ghost" title="Mute TV" aria-label="Mute TV" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M16 9q3 3 0 6M19 6q6 6 0 12"/><path class="silent" d="m16 9 6 6m0-6-6 6"/></svg></button>
         <input aria-label="TV volume" id="tvVolSlider" class="vol-slider" type="range" min="0" max="100" value="20" step="1">
         <span id="tvVolVal" class="vol-val">--</span>
       </div>
@@ -330,7 +347,10 @@
     </div>
     <div id="castQualityMenu" class="qmenu" hidden></div>
 
-    <div class="row"><button id="stopBtn" class="danger" data-i18n="stopButton">Stop</button></div>
+    <div class="row">
+      <button type="button" id="tvReconnectBtn" class="ghost" title="Reconnect and resume at current time">Reconnect</button>
+      <button id="stopBtn" class="danger" data-i18n="stopButton">Stop casting</button>
+    </div>
 
     <!-- Kept hidden for compatibility with built-in popup.js refs -->
     <div id="rewindRow" class="row" hidden style="display:none">
@@ -339,6 +359,7 @@
       <button id="backLive" class="ghost"><span class="lbl">Live</span></button>
     </div>
   </div>
+
   <details id="recoveryPanel" hidden style="margin:10px 0 4px">
     <summary>Playback &amp; diagnostics</summary>
     <label class="toggle-row">Auto reconnect <input type="checkbox" id="autoRecover"></label>
@@ -348,7 +369,7 @@
     <small>Standby pauses the browser. Two-way keeps both playing and may use double bandwidth.</small>
     <details id="lidHelp" hidden>
       <summary>Cast with the lid closed</summary>
-      <small>In Windows, search for “Change what closing the lid does”. Set “When I close the lid” to “Do nothing” under Plugged in only, then save. Keep the laptop plugged in and ventilated. Restore Sleep when finished. This setting applies even outside casting.</small>
+      <small id="lidHelpText">On Linux, closing the lid stays awake automatically while casting and during the 20-minute reconnect window. On Windows, set "When I close the lid" to "Do nothing" under Plugged in, and keep the laptop ventilated.</small>
     </details>
     <p id="recoveryStatus"></p>
     <div class="row"><button id="exportLog" class="ghost">Export events</button><button id="clearSaved" class="ghost">Clear history</button></div>
@@ -357,5 +378,7 @@
 <script src="browser-polyfill.js"></script>
 <script src="server-config.js"></script>
 <script src="constants.js"></script>
+<script src="qr.js"></script>
+<script src="subtitles.js"></script>
 <script src="popup.js"></script>
 </html>
