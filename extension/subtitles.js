@@ -23,7 +23,7 @@ const Subtitles = (() => {
         const label = (t.label || t.language || "Track " + (j + 1)).slice(0, 80);
         const src = el?.src || "";
         const selected = wanted && wanted.i === i && wanted.j === j && wanted.label === label && wanted.src === src;
-        const item = {i, j, label, src, loaded: !!t.cues?.length};
+        const item = {i, j, label, src, loaded: !!t.cues?.length, showing: t.mode === "showing"};
         if (!read) { found.push(item); continue; }
         if (!selected && (!item.loaded || !remaining)) continue;
         const enable = selected && t.mode === "disabled";
@@ -219,7 +219,57 @@ const Subtitles = (() => {
     return [...cues].join("\n\n");
   }
 
-  async function collect(tabId, {choice, file, delay=0, share=false, extras=[], mode="native", size="medium", preferred=""}) {
+  function defaultMode(kind) {
+    return kind === "cast" ? "native" : "burn";
+  }
+
+  function isBurnUnsupportedError(msg) {
+    return /^Burn-in needs\b/i.test(String(msg || ""));
+  }
+
+  // Auto-select priority: active Movy caption > showing native track > latest
+  // detected subtitle file > preferred label > first loaded > first available.
+  function pickDefault(items, preferred = "") {
+    if (!Array.isArray(items) || !items.length) return null;
+    const pref = String(preferred || "");
+    const match = list => (pref && list.find(t => t.label === pref)) || list[0] || null;
+    const movy = items.filter(t => t.movy);
+    if (movy.length) return match(movy);
+    const showing = items.filter(t => t.showing);
+    if (showing.length) return match(showing);
+    const downloaded = items.filter(t => t.downloaded);
+    if (downloaded.length) return downloaded[0];
+    if (pref) {
+      const byPref = items.find(t => t.label === pref);
+      if (byPref) return byPref;
+    }
+    const loaded = items.filter(t => t.frameId != null && t.loaded);
+    if (loaded.length) return loaded[0];
+    return items[0];
+  }
+
+  function downloadItems(downloads, existing = []) {
+    const out = [];
+    const seen = new Set(existing.map(t => t.src).filter(Boolean));
+    let count = existing.length;
+    for (const src of downloads || []) {
+      if (!src || seen.has(src)) continue;
+      let u;
+      try { u = new URL(src); } catch { continue; }
+      seen.add(src);
+      count++;
+      const lang = u.searchParams.get("lang") || u.searchParams.get("language");
+      const filename = u.pathname.split("/").pop();
+      const provider = ["subtitles.vidy.st", "dl.opensubtitles.org"].includes(u.hostname);
+      const label = lang && /^[\w-]{2,16}$/.test(lang) ? lang :
+        (/^[\p{L}\d._ -]{1,48}\.(srt|vtt|ssa|ass)$/iu.test(filename) ? filename :
+          (provider ? "OpenSubtitles " : "Download ") + count);
+      out.push({src, label, downloaded: true});
+    }
+    return out;
+  }
+
+  async function collect(tabId, {choice, file, delay=0, share=false, extras=[], mode="burn", size="medium", preferred=""}) {
     const tracks = [];
     let selected = -1, budget = 4500000;
     function add(track) {
@@ -265,5 +315,5 @@ const Subtitles = (() => {
     return subtitles ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({form,subtitles})}
                      : {method:"POST", body:form};
   }
-  return {isFile, scan, fetchText, manifestTracks, collect, post};
+  return {isFile, scan, fetchText, manifestTracks, collect, post, pickDefault, defaultMode, isBurnUnsupportedError, downloadItems};
 })();

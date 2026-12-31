@@ -58,7 +58,7 @@
 ::-webkit-scrollbar-track { background: transparent; }
 
 body {
-  width: 356px;
+  width: 388px;
   padding: 14px;
   font: 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   background: var(--bg);
@@ -206,35 +206,6 @@ label.dev .model { text-overflow: ellipsis; overflow: hidden; max-width: 112px; 
 .phone-actions { display: flex; gap: 6px; margin-top: 10px; }
 .phone-actions button { padding: 6px 8px; font-size: 12px; min-height: 32px; }
 
-/* Full-row clickable phone handoff strip in casting view */
-.phone-strip {
-  width: 100%;
-  margin-top: 10px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  color: var(--fg);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-align: left;
-  cursor: pointer;
-}
-.phone-strip:hover { border-color: var(--hover-border); }
-.phone-strip svg { width: 17px; height: 17px; color: var(--ink); flex: none; }
-.phone-strip-text { flex: 1; min-width: 0; }
-.phone-strip-title { font-size: 12.5px; font-weight: 600; display: block; }
-.phone-strip-sub {
-  font-size: 11.5px;
-  color: var(--muted);
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.phone-strip .chev { color: var(--muted); font-size: 12px; flex: none; }
-
 /* Now playing + Remote card */
 .casting-box { text-align: left; padding: 0 2px; }
 .casting-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -332,24 +303,97 @@ label.dev .model { text-overflow: ellipsis; overflow: hidden; max-width: 112px; 
 #stopBtn:hover { color: #ffffff; background: var(--danger); border-color: var(--danger); }
 #tvReconnectBtn { background: var(--ghost); color: var(--fg); }
 
-details { border-top: 1px solid var(--border); padding-top: 4px; }
-summary { cursor: pointer; padding: 6px 0; font-size: 12px; font-weight: 600; color: var(--fg); }
-details small, #recoveryStatus, #transportHint { color: var(--muted); font-size: 11.5px; }
-details small { display: block; margin-top: 6px; line-height: 1.45; }
-#lidHelp { margin-top: 8px; padding-top: 4px; }
-#lidHelp small { margin-top: 0; line-height: 1.5; }
-select, #offset { border: 1px solid var(--border); border-radius: 7px; color: var(--fg); background: var(--bg); padding: 4px 6px; font-size: 12px; }
-#transportHint { margin-top: 6px; }
-#notice { position: sticky; top: 0; z-index: 3; }
 
-#subtitlePanel { margin-top: 8px; }
-#subPick { float: right; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
-#subtitlePanel .subRow { display: flex; align-items: center; gap: 7px; margin: 7px 0; font-size: 12px; }
-#subtitlePanel :is(select, input[type="file"]) { min-width: 0; flex: 1; }
-#subtitlePanel .ghost { flex: none; width: auto; margin: 0; padding: 6px 9px; font-size: 12px; }
-#subtitlePanel #offset { width: 63px; }
-#phoneTracks { border: 0; padding: 0; }
-#phoneTracks summary { color: var(--accent); }
-#phoneTracks input { margin: 0; accent-color: var(--accent); }
-#extraTracks { max-height: 120px; overflow: auto; overflow-wrap: anywhere; }
-#subtitleFile::file-selector-button { background: var(--ghost); color: var(--fg); border-radius: 7px; padding: 6px 9px; border: 0; font: inherit; cursor: pointer; }
+#notice { position: sticky; top: 0; z-index: 3; }
+#transportHint, #recoveryStatus, #lidHelp { color: var(--muted); font-size: 12px; margin-top: 8px; }
+#recoveryStatus { margin: 8px 0 0; }
+.setting-note {
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg);
+}
+#journey[data-state="ready"] { display: none; }
+#title { font-size: 16px; }
+#settingsBtn[aria-expanded="true"] { color: var(--ink); border-color: var(--sel-border); background: var(--sel-bg); }
+.phone-panel-head button { flex: none; padding: 5px 10px; min-height: 28px; font-size: 12px; }
+#recoveryPanel .toggle-row, .playOptions .toggle-row {
+  border: 0; padding: 0; margin: 0; min-height: 36px; border-radius: 0; background: none; gap: 10px;
+}
+#recoveryPanel .toggle-row select { min-height: 30px; padding: 4px 8px; font-size: 12px; max-width: 148px; }
+#extraTracks { max-height: 128px; overflow: auto; overflow-wrap: anywhere; margin-top: 2px; }
+#extraTracks .toggle-row { min-height: 30px; font-size: 12px; color: var(--muted); }
+#extraTracks .toggle-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.playOptions { display: flex; align-items: center; gap: 10px; margin: 10px 0 8px; }
+.playOptions .toggle-row { flex: 1; gap: 8px; justify-content: space-between; }
+.playOptions .qtrig { flex: 1; min-width: 0; }
+.playOptions .spin:not(.on) { display: none; }
+input[type=checkbox] {
+  appearance: none; width: 34px; height: 20px; padding: 3px; margin: 0;
+  flex: none; background: var(--hover-border); border: none; border-radius: 20px;
+  transition: background .15s; cursor: pointer;
+}
+input[type=checkbox]::before {
+  content: ""; display: block; width: 14px; height: 14px; background: #fff;
+  border-radius: 50%; transition: transform .15s;
+}
+input[type=checkbox]:checked { background: var(--accent); }
+input[type=checkbox]:checked::before { transform: translateX(14px); background: var(--accent-fg); }
+input[type=checkbox]:disabled { opacity: .5; cursor: default; }
+input[type=range] {
+  appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+input[type=range]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+}
+input[type=range]::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--card);
+}
+input[type=range]:disabled { opacity: .45; cursor: default; }
+label.dev input { appearance: none; border: 1px solid var(--hover-border); width: 16px; height: 16px; margin: 0; border-radius: 50%; flex: none; }
+label.dev input:checked { background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); border-color: var(--accent); }
+label.dev .name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+button, .jump-row input, .opt-cell :is(input, .qtrig), .qtrig, select, .stepper {
+  border-radius: 8px; min-height: 34px; font-size: 12.5px; font-weight: 500;
+}
+button { font-weight: 600; }
+.iconbtn, .themebtn { min-height: 30px; }
+#castBtn, #tvPlayPause { font-weight: 700; }
+#stopBtn, #tvReconnectBtn { min-height: 36px; }
+#stopBtn { color: var(--fg); }
+.jump-row input { flex: 1; min-width: 0; }
+.linkbtn { text-decoration: none; font-size: 12px; min-height: 28px; }
+#subtitlePanel { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
+.subHead { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.subHead svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.subHead > svg { color: var(--accent); width: 18px; height: 18px; flex: none; }
+.subHead strong { font-size: 13px; }
+#subProgress { flex: 1; text-align: right; font-size: 11.5px; color: var(--ink); min-height: 16px; }
+#subStatus:not(:empty) { font-size: 12px; color: var(--warn); margin-top: 7px; overflow-wrap: anywhere; }
+select, .stepper { color: var(--fg); background-color: var(--card); border: 1px solid var(--border); }
+select { padding: 5px 8px; cursor: pointer; }
+#subtitlePanel select { width: 100%; }
+#subControls { display: flex; align-items: end; gap: 8px; margin-top: 8px; }
+#subControls > * { min-width: 0; flex: 1; font-size: 11.5px; color: var(--muted); }
+#subControls > .delayControl { flex: 1.25; }
+#subControls select, .stepper { margin-top: 4px; display: flex; }
+.stepper { align-items: stretch; overflow: hidden; }
+.stepper button { background: transparent; padding: 0; flex: 0 0 30px; min-height: 32px; border-radius: 0; color: var(--fg); font-size: 16px; }
+.stepper button:hover { background: var(--ghost); }
+#offset { min-width: 0; flex: 1; color: var(--fg); background: transparent; border: none; appearance: textfield; text-align: center; padding: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+#offset::-webkit-inner-spin-button { appearance: none; }
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; } }

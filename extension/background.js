@@ -408,7 +408,38 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg.cmd === "switchEpisode") {
     return switchEpisode(msg.delta > 0 ? 1 : -1, msg.tabId);
   }
+  if (msg.cmd === "applySubtitles") {
+    return applySubtitlesBg(msg.payload, !!msg.allowNativeFallback);
+  }
 });
+
+async function applySubtitlesBg(payload, allowNativeFallback) {
+  let token = "";
+  try { token = (await browser.storage.local.get("token")).token || ""; } catch {}
+  const postOnce = async (bodyObj) => {
+    const r = await helperFetch("/remote/subtitles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyObj),
+      token,
+      timeoutMs: 45000,
+    });
+    const data = await r.json().catch(() => ({ ok: false, error: "Invalid helper response." }));
+    return { status: r.status, data };
+  };
+  try {
+    const first = await postOnce(payload);
+    if (!first.data.ok && allowNativeFallback && payload?.subtitles?.mode === "burn" &&
+        Subtitles.isBurnUnsupportedError(first.data.error)) {
+      const retryPayload = { ...payload, subtitles: { ...payload.subtitles, mode: "native" } };
+      const retry = await postOnce(retryPayload);
+      return { ...retry.data, status: retry.status, fallbackNative: !!retry.data.ok, fallbackReason: first.data.error };
+    }
+    return { ...first.data, status: first.status };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || "Could not reach the helper." };
+  }
+}
 
 // ---- Episode Navigation & Auto-Play Next Episode ----
 let epSwitchBusy = false;
@@ -617,16 +648,26 @@ async function switchEpisode(delta, explicitTabId) {
       (medias ? `&medias=${encodeURIComponent(medias)}` : ``) +
       `&noautoseek=1`;
 
-    const prefs = await browser.storage.local.get(["captionLang", "shareSubtitles"]);
+    const prefs = await browser.storage.local.get(["captionLang", "shareSubtitles", "subtitleSize"]);
     let subtitles = null;
-    if (prefs.shareSubtitles || prefs.captionLang) {
-      subtitles = await Subtitles.collect(tabId, {share:true, preferred:prefs.captionLang}).catch(() => null);
-      if (subtitles && !prefs.shareSubtitles) {
-        if (subtitles.selected < 0) subtitles = null;
-        else subtitles.tracks = subtitles.tracks.slice(0, 1);
+    try {
+      const key = "subtitles:" + tabId;
+      const storedSubs = subtitleFiles.get(tabId) || (await browser.storage.session.get(key).catch(() => ({})))[key] || [];
+      const downloads = new Set(storedSubs);
+      const scanned = await Subtitles.scan(tabId, false, null, downloads).catch(() => []);
+      const items = [...scanned, ...Subtitles.downloadItems(downloads, scanned)];
+      const choice = Subtitles.pickDefault(items, prefs.captionLang || "");
+      const mode = Subtitles.defaultMode(devKind);
+      const size = ["small", "medium", "large"].includes(prefs.subtitleSize) ? prefs.subtitleSize : "medium";
+      if (choice || prefs.shareSubtitles) {
+        subtitles = await Subtitles.collect(tabId, { choice, share: !!prefs.shareSubtitles, mode, size }).catch(() => null);
       }
+    } catch {}
+    let res = await helperCallBg("/cast", Subtitles.post(body, subtitles));
+    if (res && !res.ok && subtitles && subtitles.mode === "burn" && Subtitles.isBurnUnsupportedError(res.error)) {
+      subtitles = { ...subtitles, mode: "native" };
+      res = await helperCallBg("/cast", Subtitles.post(body, subtitles));
     }
-    const res = await helperCallBg("/cast", Subtitles.post(body, subtitles));
     if (res && res.ok) {
       await browser.storage.session.set({
         lastCast: { tabId, url: updatedTab.url, device, name: devName, kind: devKind, quality }

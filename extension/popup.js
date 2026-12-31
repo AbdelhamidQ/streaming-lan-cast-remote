@@ -165,6 +165,13 @@ function view(name) {
   $("needToken").hidden = name !== "needToken";
   $("pickerView").hidden = name !== "picker";
   $("castingView").hidden = name !== "casting";
+  const ready = name === "picker" || name === "casting";
+  $("subtitlePanel").hidden = !ready;
+  $("settingsBtn").hidden = !ready;
+  if (!ready) {
+    setPhonePanelOpen(false);
+    setSettingsOpen(false);
+  }
 }
 function setLive(on) { $("title").classList.toggle("live", on); }
 function setSpin(on) { $("spin").classList.toggle("on", on); }
@@ -203,7 +210,8 @@ async function init() {
 
 function checkHelperVersion(ping) {
   $("helperOld").hidden = true;
-  if (ping.version !== browser.runtime.getManifest().version) {
+  const compatible = new Set(["0.5.17.6", browser.runtime.getManifest().version]);
+  if (!compatible.has(ping.version)) {
     notify(IS_SERVER_MODE
       ? "Remote and server versions differ. Update the cast server to the matching version."
       : "Remote and helper versions differ. Install the matching Remote helper.", "err");
@@ -656,8 +664,7 @@ function selectDevice(id) {
 }
 function refreshSelectionUI() {
   const cur = selectedId && deviceMap.get(selectedId) && deviceMap.get(selectedId).device;
-  $("subtitleMode").hidden = cur?.kind === "cast";
-  updateSubtitleSummary();
+  syncSubtitleControls();
   for (const [g, el] of rowMap) {
     const sel = !!cur && groupOf(cur) === g;
     el.classList.toggle("sel", sel);
@@ -1013,6 +1020,15 @@ function stage(step, title, detail, mode="busy", metric="") {
     expanded = null;
     expandJourney(mode !== "ready");
   } else if (expanded === null) expandJourney(mode !== "ready");
+  const summary = $("playbackSummary");
+  if (summary) {
+    if (mode === "ready") {
+      summary.textContent = [title, detail, metric].filter(Boolean).join(" · ");
+      summary.hidden = false;
+    } else {
+      summary.hidden = true;
+    }
+  }
   phaseMode = mode;
 }
 function reflectCast(s) {
@@ -1216,7 +1232,12 @@ async function submitCast() {
     stage(1,"Checking stream", IS_SERVER_MODE
       ? "The cast server is validating the video source and the selected quality."
       : "The laptop is validating the video source and the selected quality.");
-    const r = await call("/cast", Subtitles.post(body, subtitles));
+    let r = await call("/cast", Subtitles.post(body, subtitles));
+    if (!r.ok && subtitles && subtitles.mode === "burn" && Subtitles.isBurnUnsupportedError(r.error)) {
+      const nativeSubs = { ...subtitles, mode: "native" };
+      r = await call("/cast", Subtitles.post(body, nativeSubs));
+      if (r.ok && !r.already) notify("Using TV native subtitles for this video.");
+    }
     if (r.ok && !r.already) {
       stage(1, IS_SERVER_MODE ? "Starting cast server" : "Starting the helper", "Waiting for the first video data.");
       if (customStartInput) customStartInput.value = "";
@@ -1648,9 +1669,24 @@ async function refreshRecovery() {
   }
 }
 
+let recoveryReady = false;
+function setSettingsOpen(open) {
+  const panel = $("recoveryPanel");
+  const btn = $("settingsBtn");
+  if (!panel || !btn) return;
+  if (open) setPhonePanelOpen(false);
+  panel.hidden = !open;
+  btn.classList.toggle("on", open);
+  btn.setAttribute("aria-expanded", String(open));
+  if (open) refreshRecovery().catch(() => {});
+}
+$("settingsBtn").addEventListener("click", () => setSettingsOpen($("recoveryPanel").hidden));
+$("closeSettings").addEventListener("click", () => setSettingsOpen(false));
+
 async function setupRecovery() {
   await refreshRecovery();
-  $("recoveryPanel").hidden = false;
+  if (recoveryReady) return;
+  recoveryReady = true;
   const lidHelp = $("lidHelp");
   if (lidHelp) {
     const plat = await browser.runtime.getPlatformInfo().catch(() => ({ os: "" }));
@@ -1689,7 +1725,7 @@ async function setupRecovery() {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
   setInterval(() => {
-    if ($("recoveryPanel").open) refreshRecovery().catch(() => {});
+    if (!$("recoveryPanel").hidden) refreshRecovery().catch(() => {});
   }, 3000);
 }
 
@@ -1736,12 +1772,10 @@ function awakeSummary(awake) {
 function renderPhonePanel() {
   if (!phoneInfo || !phoneInfo.enabled) {
     $("phoneBtn").hidden = true;
-    $("phoneStrip").hidden = true;
     $("phonePanel").hidden = true;
     return;
   }
   $("phoneBtn").hidden = false;
-  $("phoneStrip").hidden = false;
   const base = phoneBaseUrl(phoneInfo);
   const pairUrl = phonePairUrl(phoneInfo);
   const shortUrl = base.replace(/^https?:\/\//, "");
@@ -1751,7 +1785,6 @@ function renderPhonePanel() {
   const awEl = $("phoneAwakeNote");
   awEl.textContent = aw.text;
   awEl.classList.toggle("ok", aw.ok);
-  $("phoneStripSub").textContent = aw.ok ? `${shortUrl} · ${aw.text}` : shortUrl;
   if (typeof LanCastQR !== "undefined" && pairUrl) {
     try {
       const svgStr = LanCastQR.renderSvg(pairUrl, 3);
@@ -1780,10 +1813,6 @@ function updatePhoneAndLastCast(s) {
       awEl.textContent = aw.text;
       awEl.classList.toggle("ok", aw.ok);
     }
-    const shortUrl = phoneBaseUrl(phoneInfo).replace(/^https?:\/\//, "");
-    if ($("phoneStripSub") && shortUrl) {
-      $("phoneStripSub").textContent = aw.ok ? `${shortUrl} · ${aw.text}` : shortUrl;
-    }
   }
   const btn = $("resumeLastCast");
   if (!btn) return;
@@ -1798,6 +1827,7 @@ function updatePhoneAndLastCast(s) {
 }
 
 function setPhonePanelOpen(open) {
+  if (open) setSettingsOpen(false);
   $("phonePanel").hidden = !open;
   $("phoneBtn").classList.toggle("on", open);
   $("phoneBtn").setAttribute("aria-expanded", String(open));
@@ -1805,7 +1835,6 @@ function setPhonePanelOpen(open) {
 }
 
 $("phoneBtn").addEventListener("click", () => setPhonePanelOpen($("phonePanel").hidden));
-$("phoneStrip").addEventListener("click", () => setPhonePanelOpen($("phonePanel").hidden));
 $("phoneCloseBtn").addEventListener("click", () => setPhonePanelOpen(false));
 
 $("phoneCopyBtn").addEventListener("click", async () => {
@@ -1861,25 +1890,28 @@ async function triggerRemoteReconnect(btn) {
 $("tvReconnectBtn").addEventListener("click", () => triggerRemoteReconnect($("tvReconnectBtn")));
 $("resumeLastCast").addEventListener("click", () => triggerRemoteReconnect($("resumeLastCast")));
 
+// ---- Subtitles (inline at bottom, auto-selected on new casts, autosaved on active TV) ----
 let subtitleChoices = [];
 let subtitleTab = null;
 let subtitleScan = 0;
+let subtitleScanReady = null;
 let savedSubtitles = null;
+let savedSubKind = "dlna";
+let userPickedTrack = false;
+let subSaveTimer = null;
+let subSaveInFlight = false;
+let subSavePending = null;
+let lastAppliedSig = "";
+let subProgressTimer = null;
 
-function setSubtitleView(casting) {
-  const panel = $("subtitlePanel");
-  const anchor = casting ? $("tvRemoteCard") : $("enableDetect");
-  anchor.before(panel);
-  panel.open = false;
-  $("applySubs").hidden = !casting;
-  $("applySubs").disabled = true;
-  $("phoneTracks").hidden = casting;
-  $("subtitleFile").value = "";
-  $("offset").value = "0";
-  $("tracks").replaceChildren(new Option("Off", "-1"));
-  savedSubtitles = null;
-  subtitleChoices = [];
-  refreshSubtitles().catch(() => { $("subStatus").textContent = "Could not load subtitles. Scan again."; });
+function setSubProgress(text = "", clearAfterMs = 0) {
+  clearTimeout(subProgressTimer);
+  const el = $("subProgress");
+  if (!el) return;
+  el.textContent = text;
+  if (text && clearAfterMs > 0) {
+    subProgressTimer = setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, clearAfterMs);
+  }
 }
 
 function selectedSavedTrack() {
@@ -1887,158 +1919,420 @@ function selectedSavedTrack() {
   return value.startsWith("saved:") ? Number(value.slice(6)) : -1;
 }
 
-$("applySubs").onclick = async () => {
-  if (!savedSubtitles) return;
-  const btn = $("applySubs");
-  btn.disabled = true;
-  try {
-    if (!$("offset").checkValidity()) throw new Error("Enter a delay within one hour.");
-    const delay = Math.round(Number($("offset").value) * 1000);
-    const catalog = {...savedSubtitles, tracks:[...savedSubtitles.tracks], selected:selectedSavedTrack(),
-      mode:$("subtitleMode").hidden ? "native" : $("subtitleMode").value, size:$("subtitleSize").value};
-    const choice = subtitleChoices[Number($("tracks").value)];
-    const file = $("subtitleFile").files[0];
-    if (choice || file) {
-      const added = await Subtitles.collect(subtitleTab, {choice, file, delay});
-      catalog.selected = catalog.tracks.push(added.tracks[0]) - 1;
-    } else if (catalog.selected >= 0) {
-      catalog.tracks[catalog.selected] = {...catalog.tracks[catalog.selected],delay};
+function isCastSubtitleTarget() {
+  if (!$("castingView").hidden) return savedSubKind === "cast";
+  const cur = selectedId && deviceMap.get(selectedId) && deviceMap.get(selectedId).device;
+  return cur?.kind === "cast";
+}
+
+function currentSubtitleSig() {
+  const val = $("tracks").value;
+  const mode = isCastSubtitleTarget() ? "native" : $("subtitleMode").value;
+  const size = $("subtitleSize").value;
+  const delay = Math.round((Number($("offset").value) || 0) * 1000);
+  return JSON.stringify({ val, mode, size, delay });
+}
+
+function setSubtitleView(casting) {
+  clearTimeout(subSaveTimer);
+  subSaveTimer = null;
+  subSavePending = null;
+  userPickedTrack = false;
+  lastAppliedSig = "";
+  $("phoneTracks").hidden = casting;
+  $("subtitleFile").value = "";
+  $("subStatus").textContent = "";
+  setSubProgress("");
+  $("tracks").replaceChildren(new Option("Off", "-1"));
+  if (!casting) {
+    $("offset").value = "0";
+    $("subtitleMode").value = "burn";
+    $("subtitleSize").value = "medium";
+    savedSubtitles = null;
+  }
+  subtitleChoices = [];
+  syncSubtitleControls();
+  subtitleScanReady = refreshSubtitles().catch(() => {
+    $("subStatus").textContent = "Could not load subtitles. Scan again.";
+  });
+}
+
+function syncSubtitleControls() {
+  const val = $("tracks").value;
+  const active = val !== "-1";
+  const isCast = isCastSubtitleTarget();
+  $("subControls").hidden = !active;
+  $("subModeWrap").hidden = isCast;
+  $("subSizeWrap").hidden = isCast || $("subtitleMode").value !== "burn";
+  const file = $("subtitleFile").files[0];
+  for (const box of $("extraTracks").querySelectorAll("input")) {
+    box.parentElement.hidden = !file && box.value === val;
+  }
+}
+
+function setLocalFileOption(file) {
+  const menu = $("tracks");
+  let opt = menu.querySelector('option[value="file"]');
+  if (file) {
+    if (!opt) {
+      opt = new Option(file.name + " · file", "file");
+      menu.add(opt, 1);
+    } else {
+      opt.text = file.name + " · file";
     }
-    const result = await call("/remote/subtitles", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({action:"apply",subtitles:catalog}), timeoutMs:45000});
-    if (!result.ok) throw new Error(result.error || "Could not apply subtitles.");
-    $("subtitleFile").value = "";
-    notify("Subtitles updated. Reconnecting to TV…");
-    await refreshSubtitles();
+    menu.value = "file";
+  } else if (opt) {
+    opt.remove();
+  }
+}
+
+async function postSubtitleApply(payload, allowNativeFallback) {
+  try {
+    const res = await browser.runtime.sendMessage({ cmd: "applySubtitles", payload, allowNativeFallback });
+    if (res && typeof res === "object" && "ok" in res) return res;
+  } catch {}
+  const first = await call("/remote/subtitles", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    timeoutMs: 45000,
+  });
+  if (!first.ok && allowNativeFallback && payload?.subtitles?.mode === "burn" &&
+      Subtitles.isBurnUnsupportedError(first.error)) {
+    const retryPayload = { ...payload, subtitles: { ...payload.subtitles, mode: "native" } };
+    const retry = await call("/remote/subtitles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(retryPayload),
+      timeoutMs: 45000,
+    });
+    return { ...retry, fallbackNative: !!retry.ok, fallbackReason: first.error };
+  }
+  return first;
+}
+
+function scheduleSubtitleSave(delayMs = 0, opts = {}) {
+  if ($("castingView").hidden || !savedSubtitles) return;
+  clearTimeout(subSaveTimer);
+  subSaveTimer = null;
+  if (delayMs > 0) {
+    subSaveTimer = setTimeout(() => {
+      subSaveTimer = null;
+      saveActiveSubtitles(opts);
+    }, delayMs);
+  } else {
+    saveActiveSubtitles(opts);
+  }
+}
+
+async function saveActiveSubtitles({ file = null, explicitMode = false } = {}) {
+  if ($("castingView").hidden || !savedSubtitles) return;
+  if (subSaveInFlight) {
+    subSavePending = { file: file || subSavePending?.file || null, explicitMode: explicitMode || !!subSavePending?.explicitMode };
+    return;
+  }
+  if (!$("offset").checkValidity()) {
+    $("subStatus").textContent = "Enter a delay within one hour.";
+    return;
+  }
+  const val = $("tracks").value;
+  const choice = !file && !val.startsWith("saved:") && val !== "-1" && val !== "file" ? subtitleChoices[Number(val)] : null;
+  const sig = currentSubtitleSig();
+  if (!file && !choice && sig === lastAppliedSig) return;
+
+  subSaveInFlight = true;
+  $("subStatus").textContent = "";
+  setSubProgress("Saving…");
+  try {
+    const delay = Math.round((Number($("offset").value) || 0) * 1000);
+    const mode = isCastSubtitleTarget() ? "native" : $("subtitleMode").value;
+    const size = $("subtitleSize").value;
+    const catalog = {
+      ...savedSubtitles,
+      tracks: savedSubtitles.tracks.map(t => ({ ...t })),
+      selected: selectedSavedTrack(),
+      mode,
+      size,
+    };
+    if (choice || file) {
+      const added = await Subtitles.collect(subtitleTab, { choice, file, delay, mode, size });
+      if (!added || !added.tracks.length) throw new Error("Could not read subtitle track.");
+      catalog.selected = catalog.tracks.push(added.tracks[0]) - 1;
+    } else if (catalog.selected >= 0 && catalog.tracks[catalog.selected]) {
+      catalog.tracks[catalog.selected] = { ...catalog.tracks[catalog.selected], delay };
+    }
+    const allowNativeFallback = !explicitMode && mode === "burn";
+    const result = await postSubtitleApply({ action: "apply", subtitles: catalog }, allowNativeFallback);
+    if (!result || !result.ok) {
+      const errMsg = (result && result.error) || "Could not apply subtitles.";
+      if (explicitMode && mode === "burn" && Subtitles.isBurnUnsupportedError(errMsg)) {
+        $("subtitleMode").value = savedSubtitles.mode || "native";
+        syncSubtitleControls();
+      }
+      if (result && result.status === 409) {
+        $("subStatus").textContent = errMsg;
+        setSubProgress("");
+        await refreshSubtitles().catch(() => {});
+        return;
+      }
+      throw new Error(errMsg);
+    }
+    const finalMode = result.fallbackNative ? "native" : mode;
+    const newRevision = result.revision || savedSubtitles.revision;
+    savedSubtitles = { ...catalog, mode: finalMode, revision: newRevision };
+    if (file) $("subtitleFile").value = "";
+    if (result.fallbackNative) {
+      $("subtitleMode").value = "native";
+      $("subStatus").textContent = "Using TV native subtitles (burn-in unavailable for this video).";
+    }
+    // Update the track selector so a newly uploaded/detected track now points at saved:N
+    if (choice || file) {
+      const menu = $("tracks");
+      const savedIdx = catalog.selected;
+      const opt = new Option(catalog.tracks[savedIdx].label, "saved:" + savedIdx);
+      const firstDetected = Array.from(menu.options).findIndex(o => !o.value.startsWith("saved:") && o.value !== "-1");
+      if (firstDetected >= 0) menu.add(opt, firstDetected);
+      else menu.add(opt);
+      setLocalFileOption(null);
+      menu.value = "saved:" + savedIdx;
+    }
+    syncSubtitleControls();
+    lastAppliedSig = currentSubtitleSig();
+    setSubProgress("Saved", 2500);
   } catch (e) {
-    notify(e.message || "Could not apply subtitles.", "err");
-  } finally { btn.disabled = !savedSubtitles; }
-};
+    setSubProgress("");
+    $("subStatus").textContent = (e && e.message) || "Could not apply subtitles.";
+  } finally {
+    subSaveInFlight = false;
+    if (subSavePending) {
+      const next = subSavePending;
+      subSavePending = null;
+      saveActiveSubtitles(next);
+    }
+  }
+}
 
 async function refreshSubtitles(manifests = false) {
   const gen = ++subtitleScan;
   const casting = !$("castingView").hidden;
+  if (manifests) setSubProgress("Scanning…");
   const saved = casting ? await call("/remote/subtitles") : null;
   if (casting && !saved?.subtitles) throw new Error("Subtitle controls unavailable.");
   const tab = await activeTab();
-  const prefs = await browser.storage.local.get(["captionLang", "shareSubtitles"]);
+  const prefs = await browser.storage.local.get(["captionLang", "shareSubtitles", "subtitleSize"]);
   const menu = $("tracks");
-  const previous = subtitleChoices[Number(menu.value)];
+  const prevValue = menu.value;
+  const prevChoice = !prevValue.startsWith("saved:") && prevValue !== "-1" && prevValue !== "file"
+    ? subtitleChoices[Number(prevValue)] : null;
   const checked = casting ? [] : extraTracks();
-  const detected = await browser.runtime.sendMessage({cmd:"getDetected",tabId:tab.id}).catch(() => null);
+  const detected = await browser.runtime.sendMessage({ cmd: "getDetected", tabId: tab.id }).catch(() => null);
   const downloads = new Set(detected?.subtitles || []);
   const items = await Subtitles.scan(tab.id, false, null, downloads);
   function add(item) {
-    if (!items.some(t => t.src === item.src)) items.push(item);
+    if (!items.some(t => t.src && t.src === item.src)) items.push(item);
   }
   if (manifests) {
-    $("subStatus").textContent = "Reading subtitle playlists…";
     const sources = (detected?.sources || []).filter(t => t.type === "hls" || t.type === "dash");
-    sources.sort((a,b) => Number(/master|manifest|index/i.test(b.url)) - Number(/master|manifest|index/i.test(a.url)));
-    const tracks = await Promise.all(sources.slice(0,5).map(async s => {
+    sources.sort((a, b) => Number(/master|manifest|index/i.test(b.url)) - Number(/master|manifest|index/i.test(a.url)));
+    const tracks = await Promise.all(sources.slice(0, 5).map(async s => {
       try { return Subtitles.manifestTracks(await Subtitles.fetchText(s.url), s.url); }
       catch { return []; }
     }));
     tracks.flat().forEach(add);
   }
-  for (const src of downloads) {
-    const u = new URL(src);
-    const lang = u.searchParams.get("lang") || u.searchParams.get("language");
-    const filename = u.pathname.split("/").pop();
-    const provider = ["subtitles.vidy.st","dl.opensubtitles.org"].includes(u.hostname);
-    const label = lang && /^[\w-]{2,16}$/.test(lang) ? lang :
-      (/^[\p{L}\d._ -]{1,48}\.(srt|vtt|ssa|ass)$/iu.test(filename) ? filename :
-        (provider ? "OpenSubtitles " : "Download ") + (items.length+1));
-    add({src,label});
-  }
+  Subtitles.downloadItems(downloads, items).forEach(add);
   if (gen !== subtitleScan) return;
+  if (manifests) setSubProgress("");
   if (subtitleTab == null) $("shareSubs").checked = !!prefs.shareSubtitles;
   subtitleTab = tab.id;
   subtitleChoices = items;
   menu.replaceChildren(new Option("Off", "-1"));
   $("extraTracks").replaceChildren();
+
   if (casting) {
     savedSubtitles = saved.subtitles;
-    savedSubtitles.tracks.forEach((track,index) => {
-      menu.add(new Option(track.label + " · saved", "saved:" + index));
+    savedSubKind = saved.kind || "dlna";
+    savedSubtitles.tracks.forEach((track, index) => {
+      menu.add(new Option(track.label, "saved:" + index));
     });
     const index = savedSubtitles.selected;
     menu.value = index < 0 ? "-1" : "saved:" + index;
-    $("offset").value = (savedSubtitles.tracks[index]?.delay || 0) / 1000;
-    $("subtitleMode").value = savedSubtitles.mode;
-    $("subtitleSize").value = savedSubtitles.size;
-    $("subtitleMode").hidden = saved.kind === "cast";
-    $("applySubs").disabled = false;
+    $("offset").value = String((savedSubtitles.tracks[index]?.delay || 0) / 1000);
+    $("subtitleMode").value = savedSubtitles.mode || Subtitles.defaultMode(savedSubKind);
+    $("subtitleSize").value = savedSubtitles.size || "medium";
   }
-  items.forEach((t,i) => {
+
+  items.forEach((t, i) => {
     const source = t.movy ? "Movy" : t.frameId != null ? (t.loaded ? "loaded" : "player") : t.hls ? "playlist" : "file";
-    const option = new Option(t.label + " · " + source,String(i));
+    const option = new Option(t.label + " · " + source, String(i));
     menu.add(option);
     if (casting) return;
     const row = document.createElement("label");
-    row.className = "subRow";
+    row.className = "toggle-row";
+    const lbl = document.createElement("span");
+    lbl.textContent = option.text;
     const box = document.createElement("input");
     box.type = "checkbox";
+    box.setAttribute("role", "switch");
     box.value = String(i);
     box.checked = checked.some(c => c.label === t.label && c.src === t.src);
-    row.append(box, option.text);
+    row.append(lbl, box);
     $("extraTracks").append(row);
-    if (previous ? previous.src === t.src && previous.label === t.label :
-        t.frameId != null && prefs.captionLang === t.label && menu.value === "-1") option.selected = true;
   });
-  $("subStatus").textContent = menu.options.length > 1
-    ? "Choose a track or add a UTF-8 SRT, VTT, ASS or SSA file."
-    : /^https:\/\/(www\.)?movy\.sc\//i.test(tab.url)
-      ? "No Movy captions found. Switch subtitles off and back on in Movy, wait for a line to appear, then scan again."
-      : "Enable a language in the player, then scan again. You can also add a subtitle file.";
-  updateSubtitleSummary();
+
+  if (!casting) {
+    const localFile = $("subtitleFile").files[0];
+    if (localFile) {
+      setLocalFileOption(localFile);
+    } else if (userPickedTrack) {
+      if (prevChoice) {
+        const idx = items.findIndex(t => t.src === prevChoice.src && t.label === prevChoice.label);
+        menu.value = idx >= 0 ? String(idx) : "-1";
+      } else {
+        menu.value = "-1";
+      }
+    } else {
+      const auto = Subtitles.pickDefault(items, prefs.captionLang || "");
+      menu.value = auto ? String(items.indexOf(auto)) : "-1";
+    }
+    $("subtitleMode").value = Subtitles.defaultMode(isCastSubtitleTarget() ? "cast" : "dlna");
+    $("subtitleSize").value = ["small", "medium", "large"].includes(prefs.subtitleSize) ? prefs.subtitleSize : "medium";
+  } else {
+    lastAppliedSig = currentSubtitleSig();
+  }
+
+  if (manifests && !items.length && (!casting || !savedSubtitles?.tracks?.length)) {
+    $("subStatus").textContent = /^https:\/\/(www\.)?movy\.sc\//i.test(tab.url)
+      ? "No Movy captions found. Toggle captions in Movy and scan again."
+      : "No captions found. Enable them in the player or add a file.";
+  } else if (!subSaveInFlight) {
+    $("subStatus").textContent = "";
+  }
+  syncSubtitleControls();
 }
 
 function extraTracks() {
-  return Array.from($("extraTracks").querySelectorAll("input:checked"), box => subtitleChoices[Number(box.value)]);
+  return Array.from($("extraTracks").querySelectorAll("input:checked"), box => subtitleChoices[Number(box.value)]).filter(Boolean);
 }
 
-function updateSubtitleSummary() {
-  const file = $("subtitleFile").files[0];
-  const choice = subtitleChoices[Number($("tracks").value)];
-  const count = $("tracks").options.length - 1;
-  $("subPick").textContent = file?.name || choice?.label || savedSubtitles?.tracks[selectedSavedTrack()]?.label ||
-    (count ? "Off · " + count + " available" : "Off");
-  $("clearSubFile").hidden = !file;
-  $("subtitleSize").hidden = $("subtitleMode").value !== "burn" || $("subtitleMode").hidden;
-  for (const box of $("extraTracks").querySelectorAll("input")) {
-    box.parentElement.hidden = !file && box.value === $("tracks").value;
-  }
+function stepOffset(delta) {
+  const cur = Number($("offset").value);
+  const next = Math.max(-3600, Math.min(3600, Math.round(((Number.isFinite(cur) ? cur : 0) + delta) * 1000) / 1000));
+  $("offset").value = String(next);
+  if (!$("castingView").hidden) scheduleSubtitleSave(850, { explicitMode: false });
 }
 
 $("scanSubs").onclick = async () => {
   $("scanSubs").disabled = true;
   try { await refreshSubtitles(true); }
-  catch { $("subStatus").textContent = "Could not read the player. Try adding a file."; }
+  catch {
+    setSubProgress("");
+    $("subStatus").textContent = "Could not read the player. Try adding a file.";
+  }
   finally { $("scanSubs").disabled = false; }
 };
-$("tracks").onchange = () => {
-  $("subtitleFile").value = "";
-  const choice = subtitleChoices[Number($("tracks").value)];
-  if (savedSubtitles) {
-    $("offset").value = (savedSubtitles.tracks[selectedSavedTrack()]?.delay || 0) / 1000;
+
+$("addSubFile").onclick = () => $("subtitleFile").click();
+
+$("subtitleFile").onchange = () => {
+  const file = $("subtitleFile").files[0];
+  if (!file) return;
+  userPickedTrack = true;
+  if (!$("castingView").hidden) {
+    if (savedSubtitles && savedSubtitles.selected < 0 && !isCastSubtitleTarget()) {
+      $("subtitleMode").value = "burn";
+      $("subtitleSize").value = "medium";
+    }
+    syncSubtitleControls();
+    scheduleSubtitleSave(0, { file, explicitMode: false });
   } else {
-    browser.storage.local.set({captionLang:choice?.frameId != null ? choice.label : ""});
+    setLocalFileOption(file);
+    syncSubtitleControls();
   }
-  updateSubtitleSummary();
 };
-$("clearSubFile").onclick = () => { $("subtitleFile").value = ""; updateSubtitleSummary(); };
-$("subtitleFile").onchange = $("subtitleMode").onchange = updateSubtitleSummary;
-$("shareSubs").onchange = () => browser.storage.local.set({shareSubtitles:$("shareSubs").checked});
+
+$("tracks").onchange = () => {
+  userPickedTrack = true;
+  if ($("tracks").value !== "file") {
+    $("subtitleFile").value = "";
+    setLocalFileOption(null);
+  }
+  const choice = !($("tracks").value.startsWith("saved:")) && $("tracks").value !== "-1"
+    ? subtitleChoices[Number($("tracks").value)] : null;
+  if (!$("castingView").hidden && savedSubtitles) {
+    const savedIdx = selectedSavedTrack();
+    $("offset").value = String(savedIdx >= 0 ? (savedSubtitles.tracks[savedIdx]?.delay || 0) / 1000 : 0);
+    if (savedSubtitles.selected < 0 && $("tracks").value !== "-1" && !isCastSubtitleTarget()) {
+      $("subtitleMode").value = "burn";
+      $("subtitleSize").value = "medium";
+    }
+    syncSubtitleControls();
+    scheduleSubtitleSave(0, { explicitMode: false });
+  } else {
+    browser.storage.local.set({ captionLang: choice?.frameId != null ? choice.label : "" });
+    syncSubtitleControls();
+  }
+};
+
+$("subtitleMode").onchange = () => {
+  syncSubtitleControls();
+  if (!$("castingView").hidden) scheduleSubtitleSave(0, { explicitMode: true });
+};
+
+$("subtitleSize").onchange = () => {
+  browser.storage.local.set({ subtitleSize: $("subtitleSize").value }).catch(() => {});
+  syncSubtitleControls();
+  if (!$("castingView").hidden) scheduleSubtitleSave(0, { explicitMode: false });
+};
+
+$("earlier").onclick = () => stepOffset(-0.5);
+$("later").onclick = () => stepOffset(0.5);
+$("offset").oninput = () => {
+  if (!$("castingView").hidden) scheduleSubtitleSave(900, { explicitMode: false });
+};
+$("offset").onchange = () => {
+  if (!$("castingView").hidden && subSaveTimer) scheduleSubtitleSave(100, { explicitMode: false });
+};
+$("shareSubs").onchange = () => browser.storage.local.set({ shareSubtitles: $("shareSubs").checked });
+
+window.addEventListener("pagehide", () => {
+  if (subSaveTimer && !$("castingView").hidden && savedSubtitles && $("offset").checkValidity()) {
+    clearTimeout(subSaveTimer);
+    subSaveTimer = null;
+    const savedIdx = selectedSavedTrack();
+    if (savedIdx >= 0 && currentSubtitleSig() !== lastAppliedSig) {
+      const delay = Math.round((Number($("offset").value) || 0) * 1000);
+      const mode = isCastSubtitleTarget() ? "native" : $("subtitleMode").value;
+      const size = $("subtitleSize").value;
+      const tracks = savedSubtitles.tracks.map((t, i) => i === savedIdx ? { ...t, delay } : { ...t });
+      browser.runtime.sendMessage({
+        cmd: "applySubtitles",
+        payload: { action: "apply", subtitles: { ...savedSubtitles, tracks, selected: savedIdx, mode, size } },
+        allowNativeFallback: mode === "burn",
+      }).catch(() => {});
+    }
+  }
+});
 
 async function selectedSubtitles(tabId, supplied, kind) {
+  if (!supplied && subtitleScanReady) {
+    await Promise.race([subtitleScanReady, new Promise(resolve => setTimeout(resolve, 2500))]).catch(() => {});
+  }
   const file = $("subtitleFile").files[0];
   const fromTab = !supplied && subtitleTab === tabId;
-  const choice = fromTab && subtitleChoices[Number($("tracks").value)];
+  const val = $("tracks").value;
+  const choice = fromTab && !file && val !== "-1" && val !== "file" ? subtitleChoices[Number(val)] : null;
   const share = fromTab && $("shareSubs").checked;
   const extras = fromTab ? extraTracks().filter(t => file || t !== choice) : [];
   if (!choice && !file && !share && !extras.length) return null;
   if (!$("offset").checkValidity()) throw new Error("Enter a delay within one hour.");
-  return Subtitles.collect(tabId, {choice, file, share, extras, delay:Math.round(Number($("offset").value)*1000),
-    mode:kind === "cast" ? "native" : $("subtitleMode").value, size:$("subtitleSize").value});
+  return Subtitles.collect(tabId, {
+    choice,
+    file,
+    share,
+    extras,
+    delay: Math.round((Number($("offset").value) || 0) * 1000),
+    mode: kind === "cast" ? "native" : $("subtitleMode").value,
+    size: $("subtitleSize").value,
+  });
 }

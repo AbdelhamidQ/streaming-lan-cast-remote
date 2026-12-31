@@ -573,39 +573,173 @@
     background: var(--surface);
     border: 1px solid var(--border);
     font-size: 13.5px;
+    font-weight: 500;
     cursor: pointer;
+    user-select: none;
   }
-  .toggle-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+  .toggle-row input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 42px;
+    height: 24px;
+    padding: 3px;
+    margin: 0;
+    flex: none;
+    background: var(--tick-med);
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background .15s ease;
+  }
+  .toggle-row input[type="checkbox"]::before {
+    content: "";
+    display: block;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #ffffff;
+    transition: transform .15s ease, background .15s ease;
+  }
+  .toggle-row input[type="checkbox"]:checked { background: var(--accent); }
+  .toggle-row input[type="checkbox"]:checked::before {
+    transform: translateX(18px);
+    background: var(--accent-fg);
+  }
+  .toggle-row input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
   .idle-box { text-align: left; padding: 18px 16px; }
   .idle-box h2 { margin: 0 0 4px; font-size: 16px; }
   .idle-box p { margin: 0; font-size: 13px; color: var(--muted); }
-  #subs { padding: 10px 14px; min-width: 0; }
-  #subs summary { display: flex; align-items: center; gap: 8px; min-height: 42px; cursor: pointer; font-weight: 650; }
-  #subs summary::-webkit-details-marker { display: none; }
-  #subs summary::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); margin: 0 4px 4px; }
-  #subs[open] > summary::after, #subEditor[open] > summary::after { transform: rotate(225deg); margin: 4px 4px 0; }
-  #subs summary span { margin-left: auto; font-size: 13px; font-weight: 500; color: var(--accent); }
-  #subForm { min-width: 0; padding: 8px 0 4px; margin: 0; border: 0; }
-  #subMessage { color: var(--accent); font-size: 13px; overflow-wrap: anywhere; }
+
+  /* Inline Subtitles Card (bottom) */
+  #subs { padding: 14px; min-width: 0; }
+  .sub-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .sub-head > svg.ico { color: var(--accent); width: 19px; height: 19px; }
+  .sub-head strong { font-size: 14.5px; font-weight: 700; }
+  #subProgress {
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sub-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .sub-head-actions button {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+    font-size: 12.5px;
+    border-radius: 9px;
+  }
+  .sub-head-actions button.icon-btn { width: 34px; padding: 0; }
+  .sub-head-actions button.warn-btn {
+    border-color: var(--warn-border);
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+  #subForm { min-width: 0; padding: 0; margin: 0; border: 0; }
+  #subMessage {
+    font-size: 12.5px;
+    color: var(--accent);
+    overflow-wrap: anywhere;
+    margin-bottom: 8px;
+  }
+  #subMessage:empty { display: none; }
   #subMessage.error { color: var(--warn); }
-  #subs small, #subs label { font-size: 12.5px; color: var(--muted); }
+  #subs label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
   #subs input, #subs select, #subs textarea {
-    color: var(--fg); background: var(--recess); border: 1px solid var(--border);
-    font: inherit; font-size: 16px; width: 100%; min-width: 0; padding: 9px;
-    min-height: 44px; border-radius: 9px; color-scheme: dark;
+    color: var(--fg);
+    background: var(--recess);
+    border: 1px solid var(--border);
+    font: inherit;
+    font-size: 15px;
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+    min-height: 42px;
+    border-radius: 10px;
+    color-scheme: dark;
   }
   :root[data-theme="light"] #subs :is(input, select, textarea) { color-scheme: light; }
   #subs textarea { resize: vertical; line-height: 1.45; }
-  #subs label { min-width: 0; flex: 1; }
-  #subs label input { margin-top: 3px; font-variant-numeric: tabular-nums; }
-  #subs button { padding: 0 10px; white-space: nowrap; font-size: 14px; }
+  #subs .sub-controls { display: flex; gap: 8px; align-items: end; }
+  #subs .delay-row { display: flex; flex-direction: column; gap: 4px; }
+  #subs .field-lbl { font-size: 12px; color: var(--muted); }
+  #subs .stepper {
+    display: flex;
+    align-items: stretch;
+    background: var(--recess);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    min-height: 42px;
+  }
+  #subs .stepper button {
+    flex: 0 0 48px;
+    min-height: 40px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: 20px;
+    color: var(--fg);
+  }
+  #subs .stepper button:active:not(:disabled) { background: var(--control); }
+  #subs .stepper input {
+    flex: 1;
+    min-width: 0;
+    min-height: 40px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    text-align: center;
+    padding: 0 4px;
+    font-variant-numeric: tabular-nums;
+    appearance: textfield;
+  }
+  #subs .stepper input::-webkit-inner-spin-button { appearance: none; }
   #subs .subRow { display: flex; align-items: flex-end; gap: 8px; }
-  #subDelay { text-align: center; }
-  #subEditor { border-block: 1px solid var(--border); padding-block: 2px; }
-  #subEditor[open] { padding-bottom: 12px; }
-  #subs .subNav button, #subApply { flex: 1; }
-  #subs :is(#subPrev, #subNext) { font-size: 24px; }
-  #subs #subNow { flex: 2; }
+  #subs .subRow button { padding: 0 12px; white-space: nowrap; font-size: 13.5px; min-height: 42px; }
+  #subs .subNav button { flex: 1; }
+  #subs :is(#subPrev, #subNext) { font-size: 22px; }
+  #subs #subNow { flex: 1.8; }
+  .sub-editor {
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
+  .editor-toggle {
+    width: 100%;
+    min-height: 40px;
+    padding: 0 10px;
+    justify-content: space-between;
+    background: var(--recess);
+    border: 1px solid var(--border);
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .editor-toggle-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .editor-toggle .chev { width: 15px; height: 15px; transition: transform .15s ease; }
+  .editor-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .editor-body { margin-top: 10px; }
+  .sub-footer { display: flex; gap: 8px; }
+  .sub-footer button { flex: 1; min-height: 40px; font-size: 13.5px; }
+  @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; } }
 
 </style>
 </head>
@@ -785,7 +919,7 @@
 
     <label class="toggle-row">
       <span>Auto-reconnect</span>
-      <input type="checkbox" id="autoRecoverToggle">
+      <input type="checkbox" role="switch" id="autoRecoverToggle">
     </label>
   </section>
 
@@ -818,7 +952,7 @@
 
     <label class="toggle-row">
       <span>Auto-reconnect</span>
-      <input type="checkbox" id="autoRecoverToggleIdle">
+      <input type="checkbox" role="switch" id="autoRecoverToggleIdle">
     </label>
   </section>
 
@@ -827,70 +961,87 @@
     <h2>Nothing playing</h2>
     <p>Start a video from the laptop extension.</p>
   </section>
-  <details id="subs" class="card" hidden>
-    <summary>
-      <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 12h4m3 0h5M6 16h7m3 0h2"/></svg>
-      Subtitles <span id="subSummary"></span>
-    </summary>
+
+  <section id="subs" class="card" aria-label="Subtitles" hidden>
+    <div class="sub-head">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 12h4m3 0h5M6 16h7m3 0h2"/></svg>
+      <strong>Subtitles</strong>
+      <span id="subProgress" role="status"></span>
+      <div class="sub-head-actions">
+        <button type="button" id="subImport" class="icon-btn" title="Add subtitle file" aria-label="Add subtitle file">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
+        </button>
+        <button type="button" id="subNew" class="outline" title="Create new track">New</button>
+        <button type="button" id="subReset" class="icon-btn" title="Reload subtitles" aria-label="Reload subtitles">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14.5 1L20 11M4 13l.5 2A8 8 0 0 0 19 16"/></svg>
+        </button>
+      </div>
+    </div>
     <div id="subMessage" role="status"></div>
     <fieldset id="subForm" class="stack" hidden>
-      <div class="subRow">
-        <select id="subTrack" aria-label="Subtitle track"></select>
-        <button id="subImport">Add file</button>
-        <button id="subNew" class="outline">New</button>
-        <input id="subFile" type="file" accept=".vtt,.srt,.ass,.ssa,text/vtt,application/x-subrip" hidden>
-      </div>
-      <small id="subHint">Add a UTF-8 SRT, VTT, ASS or SSA file up to 2 MiB.</small>
+      <select id="subTrack" aria-label="Subtitle track"></select>
+      <input id="subFile" type="file" accept=".vtt,.srt,.ass,.ssa,text/vtt,application/x-subrip" hidden>
       <div class="stack" id="subOptions" hidden>
-        <div class="subRow">
-          <select id="subMode" aria-label="Subtitle display">
-            <option value="native">TV native</option>
-            <option value="burn">Burn into video</option>
-          </select>
-          <select id="subSize" aria-label="Text size">
-            <option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option>
-          </select>
+        <div class="sub-controls">
+          <label id="subModeWrap">Display
+            <select id="subMode" aria-label="Subtitle display">
+              <option value="burn">Burn in</option>
+              <option value="native">TV native</option>
+            </select>
+          </label>
+          <label id="subSizeWrap">Size
+            <select id="subSize" aria-label="Text size">
+              <option value="small">Small</option>
+              <option value="medium" selected>Medium</option>
+              <option value="large">Large</option>
+            </select>
+          </label>
         </div>
-        <small id="subModeHelp"></small>
-        <div class="subRow">
-          <button id="subEarlier">−0.5 s</button>
-          <label>Delay (s)<input id="subDelay" type="number" step="0.001" min="-3600" max="3600" required></label>
-          <button id="subLater">+0.5 s</button>
+        <div class="delay-row">
+          <span class="field-lbl">Delay (s)</span>
+          <div class="stepper">
+            <button type="button" id="subEarlier" aria-label="Earlier by 0.5 seconds">−</button>
+            <input id="subDelay" aria-label="Subtitle delay in seconds" type="number" step="0.001" min="-3600" max="3600" required>
+            <button type="button" id="subLater" aria-label="Later by 0.5 seconds">+</button>
+          </div>
         </div>
-        <small>Negative shows earlier. Positive shows later.</small>
-        <details id="subEditor">
-          <summary>Edit lines <span id="subCount"></span></summary>
-          <div class="stack">
+        <div id="subEditor" class="sub-editor">
+          <button type="button" id="subEditorToggle" class="editor-toggle" aria-expanded="false" aria-controls="subEditorBody">
+            <span>Edit lines</span>
+            <span class="editor-toggle-meta">
+              <span id="subCount"></span>
+              <svg class="ico chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </span>
+          </button>
+          <div id="subEditorBody" class="stack editor-body" hidden>
             <div class="subRow">
               <input id="subSearch" type="search" dir="auto" placeholder="Find text" aria-label="Find subtitle text">
-              <button id="subFind">Find next</button>
+              <button type="button" id="subFind">Find</button>
             </div>
             <div class="subRow subNav">
-              <button id="subPrev" aria-label="Previous subtitle">‹</button>
-              <button id="subNow" class="outline">At TV time</button>
-              <button id="subNext" aria-label="Next subtitle">›</button>
+              <button type="button" id="subPrev" aria-label="Previous subtitle">‹</button>
+              <button type="button" id="subNow" class="outline">At TV time</button>
+              <button type="button" id="subNext" aria-label="Next subtitle">›</button>
             </div>
             <textarea id="subText" aria-label="Subtitle text" maxlength="4096" rows="3" dir="auto" required></textarea>
             <div class="subRow">
-              <label>Start (seconds)<input id="subStart" type="number" min="0" step="0.001" required></label>
-              <label>End (seconds)<input id="subEnd" type="number" min="0" step="0.001" required></label>
+              <label>Start (s)<input id="subStart" type="number" min="0" step="0.001" required></label>
+              <label>End (s)<input id="subEnd" type="number" min="0" step="0.001" required></label>
             </div>
             <div class="subRow subNav">
-              <button id="subAdd" class="outline">Add line</button>
-              <button id="subDelete" class="outline">Delete</button>
-              <button id="subExport" class="outline">Save SRT</button>
+              <button type="button" id="subAdd" class="outline">Add line</button>
+              <button type="button" id="subDelete" class="outline">Delete</button>
+              <button type="button" id="subExport" class="outline">Save SRT</button>
             </div>
+            <button type="button" id="subSaveLines" class="primary" hidden>Save edits</button>
           </div>
-        </details>
-        <button id="subRemove" class="outline">Remove track</button>
-      </div>
-      <small id="subApplyHint">Applying changes restarts playback near the current time on seekable videos.</small>
-      <div class="subRow">
-        <button id="subReset" class="outline">Reload</button>
-        <button id="subApply" class="primary">Apply to TV</button>
+        </div>
+        <div class="sub-footer">
+          <button type="button" id="subRemove" class="outline">Remove track</button>
+        </div>
       </div>
     </fieldset>
-  </details>
+  </section>
 
 </main>
 
@@ -1083,9 +1234,14 @@
     $("idleView").hidden = name !== "idle";
     $("unpairBtn").hidden = name === "pair";
     if (name === "pair") {
+      clearTimeout(subSaveTimer);
+      subSaveTimer = null;
+      subQueued = null;
       draft = null;
       dirty = false;
-      $("subs").open = false;
+      subConflict = false;
+      subLoadedFromServer = false;
+      setEditorOpen(false);
       $("subs").hidden = $("subForm").hidden = true;
       $("subText").value = "";
       $("subTrack").replaceChildren();
@@ -1630,73 +1786,106 @@
     $("playPauseBtn").setAttribute("aria-label", paused ? "Play" : "Pause");
   }
 
-  // Load cue text only on demand. State polling must never replace a draft.
-  let draft = null, line = 0, dirty = false, subBusy = false;
+  // Inline bottom subtitles with autosave, debounced delay/cue edits,
+  // revision-conflict safety, burn-in native fallback, and offline drafts.
+  let draft = null, line = 0, dirty = false, subBusy = false, subConflict = false;
+  let subLoadedFromServer = false;
+  let subSaveTimer = null, subQueued = null, subProgressTimer = null, subLastSig = "";
   const track = () => draft?.tracks[draft.selected];
   const subTime = () => Math.round(1000 * (lastState?.casting ? tvPos : lastState?.last_cast?.pos || 0));
+  const isBurnUnsupported = (msg) => /^Burn-in needs\b/i.test(String(msg || ""));
+  const CUE_INPUT_IDS = new Set(["subText", "subStart", "subEnd"]);
+
+  function setEditorOpen(open) {
+    $("subEditorBody").hidden = !open;
+    $("subEditorToggle").setAttribute("aria-expanded", String(open));
+  }
+  $("subEditorToggle").addEventListener("click", () => {
+    setEditorOpen($("subEditorBody").hidden);
+  });
+
+  function setSubProgress(text = "", clearAfterMs = 0) {
+    clearTimeout(subProgressTimer);
+    const el = $("subProgress");
+    el.textContent = text;
+    if (text && clearAfterMs > 0) {
+      subProgressTimer = setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, clearAfterMs);
+    }
+  }
 
   function subMessage(msg = "", error = false) {
     $("subMessage").textContent = msg;
     $("subMessage").classList.toggle("error", error);
   }
-  function markDirty() {
-    dirty = true;
-    subMessage("Unsaved changes");
+
+  function draftSig(d) {
+    if (!d) return "";
+    return JSON.stringify({ selected: d.selected, mode: d.mode, size: d.size, tracks: d.tracks });
   }
+
+  function updateCueSaveBtn() {
+    const canSave = !!(lastState?.last_cast?.available && dirty && !subConflict && track());
+    $("subSaveLines").hidden = !canSave;
+    $("subReset").classList.toggle("warn-btn", subConflict);
+  }
+
   function syncSubtitleState(s) {
     const lc = s.last_cast;
     const panel = $("subs");
-    if (s.casting && panel.parentElement !== $("activeView")) $("volCard").before(panel);
-    if (!s.casting && panel.parentElement === $("activeView")) $("idleView").after(panel);
     panel.hidden = false;
-    const requested = s.casting && s.events?.some(e => e.event === "caption-request");
-    const enabled = lc?.subtitle_mode === "burn" ? "Burn-in" : requested ? "TV requested file" : "TV native";
-    $("subSummary").textContent = lc?.has_captions ? enabled : (lc?.subtitle_count ? "Off · " + lc.subtitle_count + " available" : "Off");
-    $("subApply").textContent = s.casting ? "Apply to TV" : "Save for resume";
-    $("subApply").hidden = !lc?.available;
     $("subNow").disabled = !lc?.available;
-    $("subApplyHint").textContent = s.casting
-      ? "Applying changes restarts playback near the current time on seekable videos."
-      : lc?.available ? "Save for the next reconnect. The TV will stay off."
-      : "Open Edit lines and choose Save SRT to keep a copy. Edits here last until you leave this page.";
-    if (subBusy || !draft) return;
-    if (lc?.subtitle_revision && draft.revision !== lc.subtitle_revision) {
+    updateCueSaveBtn();
+
+    if (subBusy) return;
+    if (!draft) {
+      loadSubtitles();
+      return;
+    }
+    if (lc?.available && !subLoadedFromServer) {
+      if (!dirty) loadSubtitles();
+      return;
+    }
+    if (lc?.subtitle_revision && draft.revision && draft.revision !== lc.subtitle_revision) {
       if (dirty) {
-        $("subApply").disabled = true;
-        subMessage("Tracks changed. Save your SRT before reloading.", true);
+        subConflict = true;
+        clearTimeout(subSaveTimer);
+        subSaveTimer = null;
+        subMessage("Tracks changed elsewhere. Save SRT or reload.", true);
+        setSubProgress("");
+        updateCueSaveBtn();
       } else {
-        draft = null;
-        $("subForm").hidden = true;
-        if ($("subs").open) loadSubtitles();
+        loadSubtitles();
       }
     }
   }
-  async function subRequest(payload) {
-    if (subBusy) return;
-    subBusy = $("subForm").disabled = true;
+
+  async function subRequest(payload, { silentLoading = false } = {}) {
+    if (subBusy) return null;
+    subBusy = true;
     const owner = token;
-    subMessage(payload?.action === "apply" ? "Reconnecting to TV…" : "Loading subtitles…");
+    if (!silentLoading) {
+      setSubProgress(payload?.action === "apply" ? "Saving…" : payload?.action === "save" ? "Saving…" : "Loading…");
+    }
     try {
-      const {data} = await api("/remote/subtitles", payload ? {
-        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), timeoutMs:45000
+      const { status, data } = await api("/remote/subtitles", payload ? {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), timeoutMs: 45000
       } : {});
-      if (!token || token !== owner) return;
-      if (!data.ok) throw new Error(data.error || "Could not load subtitles.");
-      subMessage();
-      return data;
+      if (!token || token !== owner) return null;
+      return { status, data };
     } catch (e) {
-      subMessage(e.message || "Could not reach the helper.", true);
+      return { status: 0, data: { ok: false, error: e.message || "Could not reach the helper." } };
     } finally {
-      subBusy = $("subForm").disabled = false;
+      subBusy = false;
     }
   }
+
   function showMode() {
-    const burn = draft.mode === "burn";
-    $("subSize").hidden = !burn;
-    $("subModeHelp").textContent = burn
-      ? "FFmpeg draws text on HLS or DASH movies. This uses more processing power."
-      : (lastState?.kind === "cast" ? "Sends WebVTT to Google Cast." : "If the TV ignores the subtitle file, try burn-in.");
+    const isCast = lastState?.kind === "cast";
+    const burn = !isCast && draft.mode === "burn";
+    $("subModeWrap").hidden = isCast;
+    $("subSizeWrap").hidden = !burn;
   }
+
   function showLine(index) {
     const cues = track().cues;
     line = Math.max(0, Math.min(index, cues.length - 1));
@@ -1709,86 +1898,248 @@
     $("subNext").disabled = line === cues.length - 1;
     $("subDelete").disabled = cues.length === 1;
   }
+
   function atTime() {
     const cues = track().cues;
     const time = subTime() - track().delay;
     const index = cues.findIndex(c => c[1] > time);
     showLine(index < 0 ? cues.length - 1 : index);
   }
-  function showTracks() {
+
+  function showTracks({ preserveLine = false } = {}) {
     const menu = $("subTrack");
     menu.replaceChildren(new Option("Off", "-1"));
-    draft.tracks.forEach((t,i) => menu.add(new Option(t.label, String(i))));
+    draft.tracks.forEach((t, i) => menu.add(new Option(t.label, String(i))));
     menu.value = String(draft.selected);
-    $("subHint").hidden = !!track();
     $("subOptions").hidden = !track();
-    $("subMode").hidden = lastState?.kind === "cast";
-    $("subMode").value = draft.mode;
-    $("subSize").value = draft.size;
-    $("subSearch").value = "";
+    $("subMode").value = draft.mode || (lastState?.kind === "cast" ? "native" : "burn");
+    $("subSize").value = draft.size || "medium";
+    if (!preserveLine) $("subSearch").value = "";
     if (track()) {
       $("subDelay").value = track().delay / 1000;
       showMode();
-      atTime();
-    }
-  }
-  async function loadSubtitles() {
-    if (lastState?.last_cast?.available) {
-      const data = await subRequest();
-      if (!data) return;
-      draft = data.subtitles;
+      if (preserveLine) showLine(line);
+      else atTime();
     } else {
-      draft = {tracks:[], selected:-1, mode:"native", size:"medium"};
+      setEditorOpen(false);
+    }
+    updateCueSaveBtn();
+  }
+
+  async function loadSubtitles() {
+    clearTimeout(subSaveTimer);
+    subSaveTimer = null;
+    subQueued = null;
+    if (lastState?.last_cast?.available) {
+      const res = await subRequest(null, { silentLoading: !!draft });
+      if (!res) return;
+      if (!res.data?.ok) {
+        setSubProgress("");
+        subMessage(res.data?.error || "Could not load subtitles.", true);
+        return;
+      }
+      draft = res.data.subtitles;
+      subLoadedFromServer = true;
+      setSubProgress("");
+      subMessage();
+    } else {
+      draft = { tracks: [], selected: -1, mode: lastState?.kind === "cast" ? "native" : "burn", size: "medium" };
+      subLoadedFromServer = false;
+      setSubProgress("");
       subMessage();
     }
     dirty = false;
-    $("subForm").hidden = $("subApply").disabled = false;
+    subConflict = false;
+    subLastSig = draftSig(draft);
+    $("subForm").hidden = false;
     showTracks();
   }
-  function keepLine() {
+
+  function keepLine(quiet = false) {
     if (!track()) return true;
     const start = Math.round($("subStart").valueAsNumber * 1000);
     const end = Math.round($("subEnd").valueAsNumber * 1000);
     const delay = Math.round($("subDelay").valueAsNumber * 1000);
     const text = $("subText").value.trim();
     if (!(Math.abs(delay) <= 3600000)) {
-      subMessage("Enter a delay within one hour.", true);
-      $("subDelay").focus();
+      if (!quiet) {
+        subMessage("Enter a delay within one hour.", true);
+        $("subDelay").focus();
+      }
       return false;
     }
     if (!text || !(0 <= start && start < end && end <= 360000000)) {
-      $("subEditor").open = true;
-      subMessage("Enter text and an end time after the start.", true);
-      $(text ? "subEnd" : "subText").focus();
+      if (!quiet) {
+        setEditorOpen(true);
+        subMessage("Enter text and an end time after the start.", true);
+        $(text ? "subEnd" : "subText").focus();
+      }
       return false;
     }
     track().cues[line] = [start, end, text];
     track().delay = delay;
     return true;
   }
-  $("subs").ontoggle = () => { if ($("subs").open && !draft) loadSubtitles(); };
+
+  function scheduleSubSave(delayMs = 0, { explicitMode = false, prevMode = "" } = {}) {
+    clearTimeout(subSaveTimer);
+    subSaveTimer = null;
+    if (!draft || subConflict || !lastState?.last_cast?.available) {
+      updateCueSaveBtn();
+      return;
+    }
+    if (delayMs > 0) {
+      subSaveTimer = setTimeout(() => {
+        subSaveTimer = null;
+        commitSubtitles({ explicitMode, prevMode });
+      }, delayMs);
+    } else {
+      commitSubtitles({ explicitMode, prevMode });
+    }
+  }
+
+  async function commitSubtitles({ explicitMode = false, prevMode = "", quiet = false } = {}) {
+    if (!draft || subConflict || !lastState?.last_cast?.available) return;
+    if (subBusy) {
+      subQueued = { explicitMode: explicitMode || !!subQueued?.explicitMode, prevMode: prevMode || subQueued?.prevMode || "" };
+      return;
+    }
+    if (!keepLine(quiet)) return;
+    const sig = draftSig(draft);
+    if (sig === subLastSig) {
+      dirty = false;
+      updateCueSaveBtn();
+      return;
+    }
+    const apply = !!lastState.casting;
+    const action = apply ? "apply" : "save";
+    subMessage();
+    const res = await subRequest({ action, subtitles: draft });
+    if (!res) return;
+    let { status, data } = res;
+    let fellBackNative = false;
+    if (!data?.ok && !explicitMode && draft.mode === "burn" && isBurnUnsupported(data?.error)) {
+      draft.mode = "native";
+      $("subMode").value = "native";
+      showMode();
+      const retry = await subRequest({ action, subtitles: draft });
+      if (!retry) return;
+      status = retry.status;
+      data = retry.data;
+      if (data?.ok) fellBackNative = true;
+    }
+    if (!data?.ok) {
+      setSubProgress("");
+      if (explicitMode && draft.mode === "burn" && isBurnUnsupported(data?.error) && prevMode) {
+        draft.mode = prevMode;
+        $("subMode").value = prevMode;
+        showMode();
+      }
+      if (status === 409) {
+        subConflict = true;
+        subMessage(data?.error || "Tracks changed elsewhere. Save SRT or reload.", true);
+      } else {
+        subMessage(data?.error || "Could not save subtitles.", true);
+      }
+      updateCueSaveBtn();
+    } else {
+      draft.revision = data.revision || draft.revision;
+      for (const t of draft.tracks) t.cues.sort((a, b) => a[0] - b[0]);
+      dirty = false;
+      subConflict = false;
+      subLastSig = draftSig(draft);
+      if (fellBackNative) subMessage("Using TV native (burn-in unavailable).");
+      setSubProgress(apply ? "Saved" : "Saved for resume", 2500);
+      showTracks({ preserveLine: true });
+      pollOnce();
+    }
+    if (subQueued) {
+      const next = subQueued;
+      subQueued = null;
+      commitSubtitles(next);
+    }
+  }
+
   $("subReset").onclick = () => {
     if (!dirty || confirm("Discard your changes and reload the saved tracks?")) loadSubtitles();
   };
+
   $("subTrack").onchange = e => {
-    if (!keepLine()) { e.target.value = draft.selected; return; }
+    if (!keepLine()) { e.target.value = String(draft.selected); return; }
+    const wasOff = draft.selected < 0;
     draft.selected = Number(e.target.value);
+    if (wasOff && draft.selected >= 0 && lastState?.kind !== "cast" && draft.mode === "native" && !draft.tracks.some((t, i) => i === draft.selected && t._preferNative)) {
+      draft.mode = "burn";
+      draft.size = draft.size || "medium";
+    }
+    dirty = true;
     showTracks();
-    markDirty();
+    scheduleSubSave(0);
   };
-  $("subMode").onchange = e => { draft.mode = e.target.value; showMode(); markDirty(); };
-  $("subSize").onchange = e => { draft.size = e.target.value; markDirty(); };
-  for (const id of ["subStart", "subEnd", "subText", "subDelay"]) $(id).oninput = markDirty;
+
+  $("subMode").onchange = e => {
+    const prevMode = draft.mode || "native";
+    draft.mode = e.target.value;
+    showMode();
+    dirty = true;
+    scheduleSubSave(0, { explicitMode: true, prevMode });
+  };
+
+  $("subSize").onchange = e => {
+    draft.size = e.target.value;
+    dirty = true;
+    scheduleSubSave(0);
+  };
+
   function adjustDelay(delta) {
-    const delay = Math.round(($("subDelay").valueAsNumber || 0) * 1000) + delta;
-    $("subDelay").value = Math.max(-3600000, Math.min(3600000, delay)) / 1000;
-    markDirty();
+    const cur = $("subDelay").valueAsNumber;
+    const base = Number.isFinite(cur) ? cur : 0;
+    const next = Math.max(-3600000, Math.min(3600000, Math.round(base * 1000) + delta));
+    $("subDelay").value = String(next / 1000);
+    if (track()) track().delay = next;
+    dirty = true;
+    updateCueSaveBtn();
+    scheduleSubSave(850);
   }
   $("subEarlier").onclick = () => adjustDelay(-500);
   $("subLater").onclick = () => adjustDelay(500);
+  $("subDelay").oninput = () => {
+    dirty = true;
+    const val = $("subDelay").valueAsNumber;
+    if (Number.isFinite(val) && Math.abs(val) <= 3600) {
+      if (track()) track().delay = Math.round(val * 1000);
+      subMessage();
+      scheduleSubSave(1000);
+    }
+  };
+  $("subDelay").onchange = () => {
+    if (dirty && $("subDelay").checkValidity()) scheduleSubSave(150);
+  };
+
+  for (const id of ["subStart", "subEnd", "subText"]) {
+    $(id).oninput = () => {
+      dirty = true;
+      clearTimeout(subSaveTimer);
+      subSaveTimer = null;
+      if (lastState?.last_cast?.available && !subConflict) setSubProgress("Editing…");
+      updateCueSaveBtn();
+    };
+    $(id).addEventListener("blur", () => {
+      setTimeout(() => {
+        const activeId = document.activeElement?.id || "";
+        if (CUE_INPUT_IDS.has(activeId)) return;
+        if (dirty && !subConflict && lastState?.last_cast?.available && keepLine(true)) {
+          scheduleSubSave(500);
+        }
+      }, 0);
+    });
+  }
+
+  $("subSaveLines").onclick = () => commitSubtitles();
   $("subPrev").onclick = () => { if (keepLine()) showLine(line - 1); };
   $("subNext").onclick = () => { if (keepLine()) showLine(line + 1); };
   $("subNow").onclick = () => { if (keepLine()) atTime(); };
+
   $("subFind").onclick = () => {
     if (!keepLine()) return;
     const term = $("subSearch").value.trim().toLowerCase();
@@ -1797,88 +2148,99 @@
     for (let n = 1; n <= cues.length; n++) {
       const i = (line + n) % cues.length;
       if (cues[i][2].toLowerCase().includes(term)) {
-        subMessage(dirty ? "Unsaved changes" : "");
+        subMessage();
         return showLine(i);
       }
     }
     subMessage("No matching line.", true);
   };
   $("subSearch").onkeydown = e => { if (e.key === "Enter") $("subFind").click(); };
+
   $("subAdd").onclick = () => {
     if (!keepLine()) return;
     const start = track().cues[line][1];
     track().cues.splice(line + 1, 0, [start, start + 2000, ""]);
+    dirty = true;
     showLine(line + 1);
+    updateCueSaveBtn();
     $("subText").focus();
-    markDirty();
   };
+
   $("subDelete").onclick = () => {
     if (track().cues.length <= 1 || ($("subText").value && !confirm("Delete this line?"))) return;
     track().cues.splice(line, 1);
+    dirty = true;
     showLine(line);
-    markDirty();
+    updateCueSaveBtn();
+    scheduleSubSave(400);
   };
+
   $("subNew").onclick = () => {
+    if (!draft) return;
     if (!keepLine()) return;
     if (draft.tracks.length >= 12) return subMessage("Remove a track before adding another.", true);
     const start = subTime();
-    draft.selected = draft.tracks.push({label:"New track " + (draft.tracks.length + 1), delay:0, cues:[[start, start+2000, ""]]}) - 1;
+    if (draft.selected < 0 && lastState?.kind !== "cast") {
+      draft.mode = "burn";
+      draft.size = draft.size || "medium";
+    }
+    draft.selected = draft.tracks.push({ label: "New track " + (draft.tracks.length + 1), delay: 0, cues: [[start, start + 2000, ""]] }) - 1;
+    dirty = true;
     showTracks();
-    $("subEditor").open = true;
+    setEditorOpen(true);
     $("subText").focus();
-    markDirty();
   };
+
   $("subRemove").onclick = () => {
     if (!confirm("Remove this track from the subtitle list?")) return;
     draft.tracks.splice(draft.selected, 1);
     draft.selected = -1;
+    dirty = true;
     showTracks();
-    markDirty();
+    scheduleSubSave(0);
   };
+
   $("subImport").onclick = () => $("subFile").click();
   $("subFile").onchange = async e => {
     const file = e.target.files[0];
     e.target.value = "";
-    if (!file || !keepLine()) return;
+    if (!file || !draft || !keepLine()) return;
     if (file.size > 2097152) return subMessage("Choose a file up to 2 MiB.", true);
     if (draft.tracks.length >= 12) return subMessage("This video already has 12 tracks.", true);
     let text;
-    try { text = new TextDecoder("utf-8", {fatal:true}).decode(await file.arrayBuffer()); }
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()); }
     catch { return subMessage("Choose a UTF-8 subtitle file.", true); }
     if (!draft || !token) return;
-    const data = await subRequest({action:"import", track:{label:file.name, text}});
-    if (!data) return;
-    draft.selected = draft.tracks.push(data.track) - 1;
+    const res = await subRequest({ action: "import", track: { label: file.name, text } });
+    if (!res || !res.data?.ok) {
+      setSubProgress("");
+      return subMessage(res?.data?.error || "Could not import subtitle file.", true);
+    }
+    if (draft.selected < 0 && lastState?.kind !== "cast") {
+      draft.mode = "burn";
+      draft.size = draft.size || "medium";
+    }
+    draft.selected = draft.tracks.push(res.data.track) - 1;
+    dirty = true;
     showTracks();
-    markDirty();
+    scheduleSubSave(0);
   };
+
   $("subExport").onclick = () => {
     if (!keepLine()) return;
     function stamp(ms) {
       const pad = n => String(Math.floor(n)).padStart(2, "0");
-      return pad(ms/3600000) + ":" + pad(ms/60000%60) + ":" + pad(ms/1000%60) + "," + String(ms%1000).padStart(3,"0");
+      return pad(ms / 3600000) + ":" + pad(ms / 60000 % 60) + ":" + pad(ms / 1000 % 60) + "," + String(ms % 1000).padStart(3, "0");
     }
-    const {cues,delay} = track();
-    const blocks = cues.filter(c => c[1]+delay > 0).sort((a,b) => a[0]-b[0]).map(([a,b,text],i) =>
-      [i+1, stamp(Math.max(0,a+delay))+" --> "+stamp(b+delay), text.replace(/\n+/g,"\r\n")].join("\r\n"));
+    const { cues, delay } = track();
+    const blocks = cues.filter(c => c[1] + delay > 0).sort((a, b) => a[0] - b[0]).map(([a, b, text], i) =>
+      [i + 1, stamp(Math.max(0, a + delay)) + " --> " + stamp(b + delay), text.replace(/\n+/g, "\r\n")].join("\r\n"));
     if (!blocks.length) return subMessage("This delay would hide every subtitle.", true);
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob(["\ufeff",blocks.join("\r\n\r\n"),"\r\n"], {type:"application/x-subrip"}));
+    link.href = URL.createObjectURL(new Blob(["\ufeff", blocks.join("\r\n\r\n"), "\r\n"], { type: "application/x-subrip" }));
     link.download = "subtitles.srt";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-  };
-  $("subApply").onclick = async () => {
-    if (!keepLine()) return;
-    const apply = !!lastState.casting;
-    const data = await subRequest({action:apply ? "apply" : "save", subtitles:draft});
-    if (!data) return;
-    draft.revision = data.revision;
-    dirty = false;
-    for (const t of draft.tracks) t.cues.sort((a,b) => a[0]-b[0]);
-    showTracks();
-    subMessage(apply ? "Saved. Playback restart requested." : "Saved for the next reconnect.");
-    pollOnce();
   };
 
   function renderState(s) {

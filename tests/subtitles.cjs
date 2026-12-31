@@ -86,6 +86,37 @@ const subs = vm.runInNewContext(code+"\nSubtitles",ctx);
   assert.equal((await subs.scan(1))[0].label,"French");
   store.subtitleSelected = {url:""};
   assert.equal((await subs.scan(1)).length,0);
-  console.log("Movy selection, timed overlay captions and recent subtitle downloads passed");
+
+  // Default burn-in mode, burn-unsupported error detection, download labeling, and auto-pick priority.
+  assert.equal(subs.defaultMode("dlna"), "burn");
+  assert.equal(subs.defaultMode("cast"), "native");
+  assert.equal(subs.isBurnUnsupportedError("Burn-in needs an on-demand DLNA HLS or DASH video. Choose TV native."), true);
+  assert.equal(subs.isBurnUnsupportedError("Could not reach TV"), false);
+  const dlItems = subs.downloadItems([
+    "https://cdn.test/latest.vtt",
+    "https://subtitles.vidy.st/download/999?key=secret",
+    "https://cdn.test/existing.vtt",
+  ], [{src:"https://cdn.test/existing.vtt", label:"Existing"}]);
+  assert.equal(dlItems.length, 2);
+  assert.equal(dlItems[0].label, "latest.vtt");
+  assert.equal(dlItems[0].downloaded, true);
+  assert.match(dlItems[1].label, /^OpenSubtitles /);
+
+  const disabledTrack = {label:"Spanish", frameId:0, loaded:false, showing:false};
+  const loadedTrack = {label:"German", frameId:0, loaded:true, showing:false};
+  const showingTrack = {label:"English", frameId:0, loaded:true, showing:true};
+  const movyItem = {label:"French", frameId:0, loaded:true, movy:true};
+  const latestDl = {label:"latest.vtt", src:"https://cdn.test/latest.vtt", downloaded:true};
+  assert.equal(subs.pickDefault([disabledTrack, loadedTrack, latestDl, showingTrack, movyItem]), movyItem);
+  assert.equal(subs.pickDefault([disabledTrack, loadedTrack, latestDl, showingTrack]), showingTrack);
+  assert.equal(subs.pickDefault([disabledTrack, loadedTrack, latestDl]), latestDl);
+  assert.equal(subs.pickDefault([disabledTrack, loadedTrack], "Spanish"), disabledTrack);
+  assert.equal(subs.pickDefault([disabledTrack, loadedTrack]), loadedTrack);
+  assert.equal(subs.pickDefault([disabledTrack]), disabledTrack);
+  assert.equal(subs.pickDefault([]), null);
+  assert.equal(catalog.mode, "burn");
+  assert.equal(catalog.size, "medium");
+
+  console.log("Movy selection, timed overlay captions, auto-pick priority and burn-in defaults passed");
   console.log("Subtitle discovery, disabled track restoration, episode preference, timed WebVTT and privacy passed");
 })().catch(err=>{console.error(err);process.exitCode=1;});

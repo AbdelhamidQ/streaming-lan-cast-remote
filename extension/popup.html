@@ -10,7 +10,7 @@
     --sel-border:#16a34a; --sel-bg:#15241a;
   }
   body {
-    width:356px; margin:0; padding:14px;
+    margin:0;
     font:13px/1.45 system-ui, sans-serif;
     background:var(--bg); color:var(--fg);
   }
@@ -96,7 +96,6 @@
     background:var(--card); border:1px solid var(--border);
     font-size:12px; cursor:pointer; user-select:none;
   }
-  .toggle-row input { width:15px; height:15px; accent-color:var(--accent); cursor:pointer; margin:0; }
   .ep-status { margin-top:6px; font-size:11.5px; color:var(--accent); text-align:center; }
   .qtrig { flex:1; min-width:0; display:flex; align-items:center; gap:6px; padding:6px 8px; border-radius:8px;
            background:var(--card); color:var(--fg); border:1px solid var(--border); cursor:pointer; font-size:12px; }
@@ -126,7 +125,10 @@
       <button id="phoneBtn" type="button" class="iconbtn" title="Phone remote" aria-label="Phone remote" aria-expanded="false" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
       </button>
-      <button id="themeBtn" class="themebtn" title="" aria-label="theme"></button>
+      <button id="settingsBtn" type="button" class="iconbtn" title="Settings" aria-label="Settings" aria-controls="recoveryPanel" aria-expanded="false" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+      </button>
+      <button id="themeBtn" type="button" class="themebtn" title="" aria-label="theme"></button>
     </div>
   </div>
 
@@ -154,14 +156,29 @@
     </div>
   </section>
 
+  <section id="recoveryPanel" class="phone-panel" hidden>
+    <div class="phone-panel-head"><strong>Settings</strong><button type="button" class="ghost" id="closeSettings">Done</button></div>
+    <div id="playbackSummary" class="setting-note" hidden></div>
+    <label class="toggle-row"><span>Auto reconnect</span><input type="checkbox" role="switch" id="autoRecover"></label>
+    <label class="toggle-row"><span>Browser sync</span>
+      <select id="syncMode"><option value="off">Off</option><option value="paused">Paused standby</option><option value="both">Two-way</option></select>
+    </label>
+    <div id="phoneTracks">
+      <label class="toggle-row"><span>Share loaded subtitles with phone</span><input type="checkbox" role="switch" id="shareSubs"></label>
+      <div id="extraTracks"></div>
+    </div>
+    <div id="lidHelp" hidden><small id="lidHelpText"></small></div>
+    <p id="recoveryStatus"></p>
+    <div class="row"><button type="button" id="exportLog" class="ghost">Export events</button><button type="button" id="clearSaved" class="ghost">Clear history</button></div>
+  </section>
   <section id="journey" hidden>
-    <button id="journeyHead" aria-expanded="true" aria-controls="journeyBody">
+    <button type="button" id="journeyHead" aria-expanded="true" aria-controls="journeyBody">
       <span class="signal"></span><span id="phase" role="status"></span><span id="elapsed"></span><span class="chev">⌄</span>
     </button>
     <div id="journeyBody">
       <ol id="steps"><li>Source</li><li>Prepare</li><li>TV</li><li>Playback</li></ol>
       <div id="explain"></div>
-      <div class="row" id="fixRow" hidden><button id="fixCast">Try again</button><button id="dismissCast" class="ghost">Dismiss</button></div>
+      <div class="row" id="fixRow" hidden><button type="button" id="fixCast">Try again</button><button type="button" id="dismissCast" class="ghost">Dismiss</button></div>
     </div>
   </section>
   <div id="booting" class="center" style="padding:38px 4px"><span class="spin on"></span></div>
@@ -240,37 +257,6 @@
       <button type="button" id="manualPaste" class="ghost" data-i18n="paste">Paste</button>
     </div>
 
-    <details id="subtitlePanel">
-      <summary>Subtitles <span id="subPick">Off</span></summary>
-      <div class="subRow">
-        <select id="tracks" aria-label="Subtitle track"><option value="-1">Off</option></select>
-        <button id="scanSubs" type="button" class="ghost">Scan again</button>
-      </div>
-      <small id="subStatus">Checking the player…</small>
-      <div class="subRow">
-        <input id="subtitleFile" aria-label="Add subtitle file" type="file" accept=".srt,.vtt,.ass,.ssa">
-        <button id="clearSubFile" type="button" class="ghost" hidden>Clear</button>
-      </div>
-      <div class="subRow">
-        <select id="subtitleMode" aria-label="Subtitle display">
-          <option value="native">TV native</option>
-          <option value="burn">Burn in</option>
-        </select>
-        <select id="subtitleSize" aria-label="Subtitle size" hidden>
-          <option value="small">Small</option><option value="medium" selected>Medium</option><option value="large">Large</option>
-        </select>
-        <label>Delay (s) <input id="offset" type="number" step=".001" min="-3600" max="3600" value="0"></label>
-      </div>
-      <details id="phoneTracks">
-        <summary>More tracks for the phone</summary>
-        <label class="subRow"><input type="checkbox" id="shareSubs"> Always include loaded player tracks</label>
-        <div id="extraTracks"></div>
-        <small>Checked languages are copied for this video. You can switch between them on your phone.</small>
-      </details>
-      <button id="applySubs" type="button" hidden>Apply to TV</button>
-      <small>Open Subtitles on your phone to edit text and timing. Burn-in re-encodes HLS and DASH movies. Google Cast uses native text.</small>
-    </details>
-
     <button id="enableDetect" class="linkbtn" data-i18n="enableDetect" hidden>Enable source detection</button>
   </div>
 
@@ -282,15 +268,6 @@
       </div>
       <div class="what" id="castingTitle"></div>
     </div>
-
-    <button type="button" id="phoneStrip" class="phone-strip" hidden>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-      <span class="phone-strip-text">
-        <span class="phone-strip-title">Control from phone</span>
-        <span id="phoneStripSub" class="phone-strip-sub">Scan QR code to take over and close laptop</span>
-      </span>
-      <span class="chev">QR</span>
-    </button>
 
     <div id="tvRemoteCard" class="remote-card">
       <div class="scrub-times">
@@ -335,14 +312,9 @@
       <div id="epStatus" class="ep-status" hidden></div>
     </div>
 
-    <label class="toggle-row">
-      <span>Auto-play next episode</span>
-      <input id="autoNextToggle" type="checkbox">
-    </label>
-
-    <div class="qrow">
-      <span class="muted" data-i18n="qualityLabel">Quality</span>
-      <button type="button" id="castQuality" class="qtrig" data-q="best"><span class="qtl" data-i18n="qualityBest">Best available</span><span class="qtc">▾</span></button>
+    <div class="playOptions">
+      <label class="toggle-row"><span>Auto-play next</span><input id="autoNextToggle" type="checkbox" role="switch"></label>
+      <button type="button" id="castQuality" class="qtrig" aria-label="Quality" data-q="best"><span class="qtl" data-i18n="qualityBest">Best available</span><span class="qtc">▾</span></button>
       <span id="castQSpin" class="spin"></span>
     </div>
     <div id="castQualityMenu" class="qmenu" hidden></div>
@@ -360,20 +332,35 @@
     </div>
   </div>
 
-  <details id="recoveryPanel" hidden style="margin:10px 0 4px">
-    <summary>Playback &amp; diagnostics</summary>
-    <label class="toggle-row">Auto reconnect <input type="checkbox" id="autoRecover"></label>
-    <label class="toggle-row">Browser sync
-      <select id="syncMode"><option value="off">Off</option><option value="paused">Paused standby</option><option value="both">Two-way</option></select>
-    </label>
-    <small>Standby pauses the browser. Two-way keeps both playing and may use double bandwidth.</small>
-    <details id="lidHelp" hidden>
-      <summary>Cast with the lid closed</summary>
-      <small id="lidHelpText">On Linux, closing the lid stays awake automatically while casting and during the 20-minute reconnect window. On Windows, set "When I close the lid" to "Do nothing" under Plugged in, and keep the laptop ventilated.</small>
-    </details>
-    <p id="recoveryStatus"></p>
-    <div class="row"><button id="exportLog" class="ghost">Export events</button><button id="clearSaved" class="ghost">Clear history</button></div>
-  </details>
+  <section id="subtitlePanel" aria-label="Subtitles" hidden>
+    <div class="subHead">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 11h3m4 0h5M6 15h7m3 0h2"/></svg>
+      <strong>Subtitles</strong>
+      <span id="subProgress" role="status"></span>
+      <button id="scanSubs" type="button" class="iconbtn" aria-label="Scan for subtitles" title="Scan for subtitles">
+        <svg viewBox="0 0 24 24"><path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14.5 1L20 11M4 13l.5 2A8 8 0 0 0 19 16"/></svg>
+      </button>
+      <button id="addSubFile" type="button" class="iconbtn" aria-label="Add subtitle file" title="Add subtitle file">
+        <svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
+      </button>
+      <input id="subtitleFile" type="file" accept=".srt,.vtt,.ass,.ssa" hidden>
+    </div>
+    <select id="tracks" aria-label="Subtitle track"><option value="-1">Off</option></select>
+    <div id="subControls" hidden>
+      <label id="subModeWrap">Display<select id="subtitleMode" aria-label="Subtitle display">
+        <option value="burn" selected>Burn in</option><option value="native">TV native</option>
+      </select></label>
+      <label id="subSizeWrap">Size<select id="subtitleSize" aria-label="Subtitle size">
+        <option value="small">Small</option><option value="medium" selected>Medium</option><option value="large">Large</option>
+      </select></label>
+      <div class="delayControl"><span>Delay (s)</span><span class="stepper">
+        <button id="earlier" type="button" aria-label="Earlier by half a second">−</button>
+        <input aria-label="Subtitle delay in seconds" id="offset" type="number" step=".001" min="-3600" max="3600" value="0" required>
+        <button id="later" type="button" aria-label="Later by half a second">+</button>
+      </span></div>
+    </div>
+    <div id="subStatus" role="status"></div>
+  </section>
 </body>
 <script src="browser-polyfill.js"></script>
 <script src="server-config.js"></script>
